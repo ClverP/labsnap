@@ -4,6 +4,10 @@
 # 示例实验生成的指标文件（属于运行产物）
 metrics.json
 
+# 本地生成的报告
+report.html
+*.report.html
+
 # Python
 __pycache__/
 *.py[cod]

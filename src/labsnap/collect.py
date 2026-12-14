@@ -242,6 +242,36 @@ def collect_metrics(cwd: Path, cfg: Config) -> MetricsInfo:
     return info
 
 
+# --------------------------------------------------------------------------- commit 有效性
+
+
+def commit_status(root: Path, commit: str | None) -> str:
+    """判断快照里记的 commit 现在还能不能追。
+
+    背景（见 docs/design-notes.md 第 3 条）：commit hash 由内容+父提交+作者信息共同决定，
+    改邮箱、改历史、rebase 都会让旧 hash 失效。所以"记下来"不等于"追得回"。
+
+    返回：
+        reachable   —— 在当前 HEAD 的历史里，正常情况
+        unreachable —— 对象还在，但不在当前分支历史（历史被重写，或来自其他分支）
+        missing     —— 对象已不存在（被 gc 过，或根本不是这个仓库的 commit）
+        no-repo     —— 当前目录不是 git 仓库，无从校验
+    """
+    if not commit:
+        return "missing"
+
+    rc, inside = _run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root)
+    if rc != 0 or inside != "true":
+        return "no-repo"
+
+    rc, _ = _run(["git", "cat-file", "-e", f"{commit}^{{commit}}"], cwd=root)
+    if rc != 0:
+        return "missing"
+
+    rc, _ = _run(["git", "merge-base", "--is-ancestor", commit, "HEAD"], cwd=root)
+    return "reachable" if rc == 0 else "unreachable"
+
+
 # --------------------------------------------------------------------------- 汇总
 
 

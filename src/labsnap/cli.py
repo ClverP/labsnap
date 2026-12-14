@@ -26,13 +26,21 @@ from .collect import (
     collect_git,
     collect_hardware,
     collect_metrics,
+    commit_status,
     redact_path,
     scalar_summary,
 )
 from .config import CONFIG_NAME, find_project_root, load_config, write_default_config
+from .diff import DiffResult, diff_snapshots, format_change
+from .report import render_report
 from .schema import RunInfo, Snapshot
 
-PLANNED = "计划在 v0.2（W3）实现，当前版本只做 init / run / ls / show"
+# commit 失效时的提示文案，show / diff 共用
+_COMMIT_WARNINGS = {
+    "unreachable": "快照 {id} 记录的 commit {sha} 已不在当前分支历史（历史被重写，或那次实验在别的分支），代码版本无法完整追溯",
+    "missing": "快照 {id} 记录的 commit {sha} 在本仓库已不存在（可能被 gc），代码版本无法追溯",
+    "no-repo": "当前目录不是 git 仓库，无法校验快照记录的 commit",
+}
 
 
 class LabsnapError(Exception):
@@ -289,6 +297,8 @@ def cmd_show(args: argparse.Namespace) -> int:
     else:
         git_pairs = [("repo", "不是 git 仓库（建议 git init，否则代码版本无法追溯）")]
     _kv_block("代码", git_pairs)
+    for warning in _commit_warnings(root, [("A", snap)]):
+        print(f"  [!] {warning}")
 
     _kv_block(
         "环境",
@@ -327,12 +337,145 @@ def cmd_show(args: argparse.Namespace) -> int:
     return 0
 
 
-# --------------------------------------------------------------------------- 未实现
+# --------------------------------------------------------------------------- 差异与报告
 
 
-def cmd_not_implemented(args: argparse.Namespace) -> int:
-    print(f"[labsnap] `{args.command}` 尚未实现。{PLANNED}", file=sys.stderr)
-    return 2
+def _commit_warnings(root: Path, snaps: Sequence[tuple[str, Snapshot]]) -> list[str]:
+    """检查快照记录的 commit 还能不能追。宁可多报，不可漏报。"""
+    warnings: list[str] = []
+    seen_status: set[str] = set()
+    for _label, snap in snaps:
+        sha = snap.git.commit
+        if not sha:
+            continue
+        status = commit_status(root, sha)
+        if status == "reachable":
+            continue
+        # 同一个原因只提示一次，避免两份快照刷两屏
+        if status in seen_status:
+            continue
+        seen_status.add(status)
+        text = _COMMIT_WARNINGS.get(status)
+        if text:
+            warnings.append(text.format(id=snap.run.id, sha=sha[:7]))
+    return warnings
+
+
+def _print_diff(result: DiffResult) -> None:
+    print(f"A  {result.a_id}")
+    print(f"B  {result.b_id}")
+
+    for section in result.sections:
+        if section.empty:
+            continue
+        print(f"\n{section.name}")
+        width = max(len(c.key) for c in section.changes)
+        for change in section.changes:
+            print(f"  {change.key.ljust(width)}  {format_change(change)}")
+
+    if result.warnings:
+        print()
+        for warning in result.warnings:
+            print(f"[!] {warning}")
+
+    print()
+    if result.total_changes == 0:
+        print(f"两次快照完全一致（{result.total_same} 项相同）")
+    else:
+        print(f"共 {result.total_changes} 处差异，{result.total_same} 项相同")
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    root = find_project_root()
+    cfg = load_config(root)
+
+    ids = store.list_run_ids(root, cfg.store_dir)
+    if not ids:
+        raise store.SnapshotNotFound("还没有任何快照，先跑一次 `labsnap run -- <命令>`")
+
+    if args.b:
+        id_a = store.resolve_run_id(root, cfg.store_dir, args.a or "latest")
+        id_b = store.resolve_run_id(root, cfg.store_dir, args.b)
+    elif args.a:
+        # 只给一个：拿它和"前一次"比，省得每次敲两串 id
+        id_b = store.resolve_run_id(root, cfg.store_dir, args.a)
+        older = [i for i in ids if i < id_b]
+        if not older:
+            raise LabsnapError(f"{id_b} 已经是最早的一次快照，没有更早的可对比")
+        id_a = older[0]
+    else:
+        if len(ids) < 2:
+            raise LabsnapError("至少需要两次快照才能对比，先多跑一次实验")
+        id_a, id_b = ids[1], ids[0]  # A=旧，B=新
+
+    snap_a = store.load_snapshot(root, cfg.store_dir, id_a)
+    snap_b = store.load_snapshot(root, cfg.store_dir, id_b)
+
+    result = diff_snapshots(snap_a, snap_b)
+    result.warnings = _commit_warnings(root, [("A", snap_a), ("B", snap_b)])
+
+    if args.json:
+        payload = {
+            "a": result.a_id,
+            "b": result.b_id,
+            "total_changes": result.total_changes,
+            "total_same": result.total_same,
+            "warnings": result.warnings,
+            "sections": [
+                {
+                    "name": section.name,
+                    "same": section.same,
+                    "changes": [
+                        {
+                            "key": change.key,
+                            "kind": change.kind,
+                            "a": change.a,
+                            "b": change.b,
+                            "delta": change.delta,
+                            "pct": change.pct,
+                        }
+                        for change in section.changes
+                    ],
+                }
+                for section in result.sections
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    _print_diff(result)
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    root = find_project_root()
+    cfg = load_config(root)
+
+    ref_a = args.a or "latest"
+    id_a = store.resolve_run_id(root, cfg.store_dir, ref_a)
+    snap_a = store.load_snapshot(root, cfg.store_dir, id_a)
+
+    snap_b: Snapshot | None = None
+    result: DiffResult | None = None
+    snaps: list[tuple[str, Snapshot]] = [("A", snap_a)]
+    if args.b:
+        id_b = store.resolve_run_id(root, cfg.store_dir, args.b)
+        snap_b = store.load_snapshot(root, cfg.store_dir, id_b)
+        result = diff_snapshots(snap_a, snap_b)
+        snaps.append(("B", snap_b))
+
+    warnings = _commit_warnings(root, snaps)
+    page = render_report(snap_a, snap_b=snap_b, diff=result, warnings=warnings)
+
+    output = Path(args.output)
+    store.atomic_write_text(output, page)
+    print(f"[labsnap] 报告：{output.resolve()}")
+    if snap_b:
+        print(f"          对比  {snap_a.run.id} → {snap_b.run.id}")
+    else:
+        print(f"          单次  {snap_a.run.id}")
+    print("          用浏览器打开即可；单文件、无外链，断网也能看。")
+    return 0
 
 
 # --------------------------------------------------------------------------- 参数树
@@ -366,14 +509,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("--json", action="store_true", help="输出原始 JSON")
     p_show.set_defaults(handler=cmd_show)
 
-    p_diff = sub.add_parser("diff", help="对比两次快照（尚未实现）")
-    p_diff.add_argument("a", nargs="?")
-    p_diff.add_argument("b", nargs="?")
-    p_diff.set_defaults(handler=cmd_not_implemented)
+    p_diff = sub.add_parser(
+        "diff",
+        help="对比两次快照（默认对比最近两次）",
+        description="A=旧、B=新。无参数比最近两次；给一个参数则与它前一次比。",
+    )
+    p_diff.add_argument("a", nargs="?", help="快照 A（旧）/ 或唯一给定的那次")
+    p_diff.add_argument("b", nargs="?", help="快照 B（新）")
+    p_diff.add_argument("--json", action="store_true", help="机器可读输出")
+    p_diff.set_defaults(handler=cmd_diff)
 
-    p_report = sub.add_parser("report", help="生成 HTML 报告（尚未实现）")
-    p_report.add_argument("-o", "--output", default="report.html")
-    p_report.set_defaults(handler=cmd_not_implemented)
+    p_report = sub.add_parser(
+        "report",
+        help="生成单文件 HTML 报告（可单次，也可两次对比）",
+        description="无参数取最近一次；给两个参数则出对比报告。",
+    )
+    p_report.add_argument("a", nargs="?", help="快照 A / 单次报告的那次")
+    p_report.add_argument("b", nargs="?", help="快照 B（给了就出对比报告）")
+    p_report.add_argument("-o", "--output", default="report.html", help="输出文件（默认 report.html）")
+    p_report.set_defaults(handler=cmd_report)
 
     return parser
 

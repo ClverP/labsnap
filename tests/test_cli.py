@@ -159,11 +159,69 @@ class TestLsShow(CliTestBase):
         self.assertEqual(result.returncode, 2)
 
 
-class TestNotImplemented(CliTestBase):
-    def test_diff_is_planned(self):
+class TestDiffReport(CliTestBase):
+    def _run_with_acc(self, acc: float) -> None:
+        script = f"import json;json.dump({{'val_acc': {acc}}}, open('metrics.json','w'))"
+        result = self.cli("run", "--", sys.executable, "-c", script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_diff_needs_two_runs(self):
+        self._run_with_acc(0.8)
         result = self.cli("diff")
         self.assertEqual(result.returncode, 2)
-        self.assertIn("尚未实现", result.stderr)
+        self.assertIn("至少需要两次", result.stderr)
+
+    def test_diff_compares_last_two_by_default(self):
+        self._run_with_acc(0.80)
+        self._run_with_acc(0.90)
+        result = self.cli("diff")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("val_acc", result.stdout)
+        self.assertIn("处差异", result.stdout)
+
+    def test_diff_single_arg_uses_previous(self):
+        self._run_with_acc(0.80)
+        self._run_with_acc(0.90)
+        result = self.cli("diff", "latest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("val_acc", result.stdout)
+
+    def test_diff_json_is_parseable(self):
+        self._run_with_acc(0.80)
+        self._run_with_acc(0.90)
+        result = self.cli("diff", "--json")
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["total_changes"] > 0, True)
+        names = [s["name"] for s in payload["sections"]]
+        self.assertIn("指标", names)
+
+    def test_diff_same_run_twice(self):
+        self._run_with_acc(0.80)
+        result = self.cli("diff", "latest", "latest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("完全一致", result.stdout)
+
+    def test_report_single(self):
+        self._run_with_acc(0.91)
+        result = self.cli("report", "-o", "one.html")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = (self.work / "one.html").read_text(encoding="utf-8")
+        self.assertIn("<!doctype html>", page)
+        self.assertIn("val_acc", page)
+
+    def test_report_comparison(self):
+        self._run_with_acc(0.80)
+        self._run_with_acc(0.90)
+        result = self.cli("report", "latest", "latest", "-o", "cmp.html")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        page = (self.work / "cmp.html").read_text(encoding="utf-8")
+        self.assertIn("实验对比", page)
+
+    def test_report_default_filename(self):
+        self._run_with_acc(0.91)
+        result = self.cli("report")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.work / "report.html").is_file())
 
 
 if __name__ == "__main__":

@@ -5,7 +5,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.1.0（可用，但只有半套命令）**。已实现 `init` / `run` / `ls` / `show`；`diff` / `report` 在 v0.2。
+状态：**v0.2.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report`。
+
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 12 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ---
 
@@ -43,6 +45,14 @@ python -m labsnap run -- python examples/toy_experiment.py 42
 # 3. 看
 python -m labsnap ls
 python -m labsnap show latest
+
+# 4. 对比（不写参数就是最近两次）
+python -m labsnap diff
+python -m labsnap diff latest 20261214-113018-abb856
+
+# 5. 出报告（单文件 HTML，断网可看）
+python -m labsnap report -o report.html                    # 最近一次
+python -m labsnap report latest 20261214-113018-abb856 -o cmp.html   # 两次对比
 ```
 
 装成命令后就是 `labsnap run -- ...`。当前版本可直接从源码跑，不需要 `pip install`：
@@ -61,6 +71,8 @@ PYTHONPATH=src python -m labsnap --help
 ```
 
 脚本没写这个文件也完全正常 —— labsnap 只是不记指标，不会报错。
+
+**只放"跑完才知道的测量结果"。** `seed` / 学习率 / 模型名属于**输入**，它们应该在命令行、`labsnap.toml` 或 git diff 里。把 `seed` 塞进 metrics.json，`diff` 会给你输出 `seed 123 变 2026 (+1547%)` 这种噪声（见 design-notes 第 12 条）。
 
 ---
 
@@ -109,6 +121,33 @@ cwd      $PROJECT
 
 每次 run 落一个目录：`.labsnap/<run_id>/`，里面是 `snapshot.json`（结构化上下文）和 `stdout.log`（完整输出）。
 
+### `labsnap diff`
+
+```
+$ labsnap diff
+A  20261214-113058-bb8be4
+B  20261214-113105-611700
+
+执行
+  command     python examples/toy_experiment.py 123 变 python .../toy_experiment.py 2026
+  duration_s  0.66 变 0.67   (+0.01, +1.52%)
+
+代码
+  commit         ed2a2a3 变 64e9974
+  dirty          yes 变 no
+  changed_files  1 变 0   (-1, -100.00%)
+
+指标
+  final_loss  0.6328 变 0.6773   (+0.0445, +7.03%)
+  val_acc     0.9122 变 0.9056   (-0.0066, -0.72%)
+
+[!] 快照 20261214-113058-bb8be4 记录的 commit ed2a2a3 已不在当前分支历史（历史被重写，或那次实验在别的分支），代码版本无法完整追溯
+
+共 8 处差异，18 项相同
+```
+
+**注意最后那行 `[!]`** —— 这正是我重写 git 历史（改 noreply 邮箱）之后的真实后果：commit hash 变了，旧快照的追踪锚点失效。labsnap 会主动告警，而不是假装一切正常。详见 [design-notes 第 3 条](docs/design-notes.md)。
+
 ---
 
 ## 快照里到底记了什么
@@ -154,12 +193,12 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 PYTHONPATH=src python -m pytest -q
 ```
 
-当前：**31 个测试，全绿**。
+当前：**57 个测试，全绿**。
 
 ## 路线图
 
 - **v0.1（已完成）** `init` / `run` / `ls` / `show`，采集 + 原子存储 + 前缀解析
-- **v0.2** `diff <a> <b>`：配置差异、指标差异、代码差异；`report -o out.html`
+- **v0.2（已完成）** `diff`（执行/代码/配置/指标/环境/硬件六节对比，支持 `--json`）、`report`（单文件 HTML，单次或两次对比）、commit 失效检测
 - **v0.3** 集成层：HF Trainer / Lightning / LeRobot 训练脚本，3 行接入
 - **v0.4** `rerun <id>`：检出对应 commit → 重跑 → 与记录比对
 - **v0.5** 多种子方差汇总，直接输出论文可用表格
@@ -170,6 +209,8 @@ PYTHONPATH=src python -m pytest -q
 - 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测
 - 中断（Ctrl+C）时会留下 `status=running` 的快照，尚未提供 `prune` 清理命令
 - 不是 git 仓库时，代码状态只有一个"不是仓库"的提示，无法追溯
+- `diff` 不能只比某几节（`--only metrics`），配置项多时输出偏长
+- 快照记录的 commit 如果因为重写历史而失效，`show` 会告警，但无法自动修复锚点
 
 ## License
 
