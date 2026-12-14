@@ -1,0 +1,258 @@
+"""采集器：把"这次实验的上下文"抓下来。
+
+原则：
+- 每个采集项都可能失败（不是 git 仓库、没有 nvidia-smi、没有 metrics.json），
+  **失败一律降级为空值，绝不抛异常**。记录工具不能因为采集失败而让实验跑不起来。
+- 只采集复现必需项。少即是多——采集过头就成了噪声，用户会关掉它。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.metadata as md
+import json
+import os
+import platform
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from .config import Config
+from .schema import ConfigInfo, EnvInfo, GitInfo, HardwareInfo, MetricsInfo
+
+GIT_TIMEOUT = 10
+SMI_TIMEOUT = 5
+
+
+def _run(cmd: list[str], cwd: Path | None = None, timeout: int = GIT_TIMEOUT) -> tuple[int, str]:
+    """跑子命令，失败返回 (127, "")。绝不抛。"""
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd else None,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+        return proc.returncode, (proc.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 127, ""
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+
+def sha256_file(path: Path | str) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def redact_path(text: str, root: Path) -> str:
+    """把项目根和家目录换成占位符，防止快照里出现 `C:\\Users\\你的名字`。"""
+    if not text:
+        return text
+    out = text.replace(str(root), "$PROJECT")
+    for home_attr in ("USERPROFILE", "HOME"):
+        home = os.environ.get(home_attr)
+        if home:
+            out = out.replace(home, "~")
+    return out
+
+
+# --------------------------------------------------------------------------- git
+
+
+def collect_git(root: Path) -> GitInfo:
+    info = GitInfo()
+    rc, inside = _run(["git", "rev-parse", "--is-inside-work-tree"], cwd=root)
+    if rc != 0 or inside != "true":
+        return info
+    info.is_repo = True
+
+    rc, commit = _run(["git", "rev-parse", "HEAD"], cwd=root)
+    if rc == 0 and commit:
+        info.commit = commit
+        info.commit_short = commit[:7]
+
+    rc, branch = _run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=root)
+    if rc == 0 and branch:
+        info.branch = branch
+
+    rc, porcelain = _run(["git", "status", "--porcelain"], cwd=root)
+    if rc == 0:
+        lines = [ln for ln in porcelain.splitlines() if ln.strip()]
+        info.changed_files = len(lines)
+        info.untracked_count = sum(1 for ln in lines if ln.startswith("??"))
+        info.dirty = bool(lines)
+
+    rc, stat = _run(["git", "diff", "--stat"], cwd=root)
+    if rc == 0 and stat:
+        info.diff_stat = stat.splitlines()[-1]
+
+    rc, diff = _run(["git", "diff"], cwd=root)
+    if rc == 0 and diff:
+        info.diff_sha256 = sha256_text(diff)[:16]
+
+    return info
+
+
+# --------------------------------------------------------------------------- env
+
+
+def collect_env(root: Path, cfg: Config) -> EnvInfo:
+    info = EnvInfo()
+    info.python = platform.python_version()
+    info.executable = sys.executable
+    info.platform = platform.platform()
+    info.machine = platform.machine()
+
+    for name in cfg.packages:
+        try:
+            info.packages[name] = md.version(name)
+        except Exception:  # 没装、或元数据坏了：跳过，不记不报
+            continue
+
+    for key in cfg.env_whitelist:
+        value = os.environ.get(key)
+        if value is not None:
+            info.env_vars[key] = value
+
+    if cfg.redact:
+        info.hostname = "<host>"
+        info.user = "<user>"
+        info.executable = redact_path(info.executable, root)
+    else:
+        info.hostname = platform.node()
+        info.user = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+
+    return info
+
+
+# --------------------------------------------------------------------------- hardware
+
+
+def _ram_gb() -> float:
+    """Windows 走 ctypes，Linux/WSL 走 /proc/meminfo。都失败返回 0。"""
+    try:
+        import ctypes
+
+        class MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
+
+        status = MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(MEMORYSTATUSEX)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):  # type: ignore[attr-defined]
+            return round(status.ullTotalPhys / 1024**3, 1)
+    except Exception:
+        pass
+
+    try:
+        with open("/proc/meminfo", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    return round(int(line.split()[1]) / 1024**2, 1)
+    except Exception:
+        pass
+    return 0.0
+
+
+def collect_hardware() -> HardwareInfo:
+    info = HardwareInfo()
+    try:
+        info.cpu = platform.processor() or platform.machine()
+    except Exception:
+        info.cpu = ""
+    info.cpu_count = os.cpu_count() or 0
+    info.ram_gb = _ram_gb()
+
+    rc, out = _run(
+        [
+            "nvidia-smi",
+            "--query-gpu=name,memory.total,driver_version",
+            "--format=csv,noheader",
+        ],
+        timeout=SMI_TIMEOUT,
+    )
+    if rc == 0 and out:
+        for line in out.splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            if not parts or not parts[0]:
+                continue
+            gpu: dict[str, Any] = {"name": parts[0]}
+            if len(parts) > 1:
+                gpu["memory_total"] = parts[1]
+            if len(parts) > 2:
+                gpu["driver"] = parts[2]
+            info.gpus.append(gpu)
+
+    return info
+
+
+# --------------------------------------------------------------------------- config / metrics
+
+
+def collect_config(root: Path, cfg: Config) -> ConfigInfo:
+    info = ConfigInfo()
+    if cfg.source is None or not Path(cfg.source).is_file():
+        return info
+    try:
+        info.source = str(Path(cfg.source).name)
+        info.sha256 = sha256_file(cfg.source)[:16]
+        with Path(cfg.source).open("rb") as f:
+            info.data = tomllib.load(f)
+    except Exception:
+        pass
+    return info
+
+
+def collect_metrics(cwd: Path, cfg: Config) -> MetricsInfo:
+    """读 cwd 下的 metrics.json。文件不存在是正常情况（不是所有脚本都写指标）。"""
+    info = MetricsInfo()
+    path = Path(cfg.metrics_path)
+    if not path.is_absolute():
+        path = Path(cwd) / path
+    if not path.is_file():
+        return info
+    try:
+        with path.open("r", encoding="utf-8") as f:
+            data = json.load(f)
+        info.source = str(Path(cfg.metrics_path))
+        info.data = data if isinstance(data, dict) else {"value": data}
+    except (OSError, json.JSONDecodeError):
+        info.source = str(Path(cfg.metrics_path))
+        info.data = {"_error": "metrics 文件存在但读不出合法 JSON"}
+    return info
+
+
+# --------------------------------------------------------------------------- 汇总
+
+
+def scalar_summary(metrics: dict[str, Any], limit: int = 3) -> str:
+    """把指标压成一行，给 `ls` 用。只挑标量，嵌套结构跳过。"""
+    picked: list[str] = []
+    for key, value in metrics.items():
+        if len(picked) >= limit:
+            break
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        text = f"{value:g}" if isinstance(value, float) else str(value)
+        picked.append(f"{key}={text}")
+    return ", ".join(picked)

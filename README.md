@@ -1,0 +1,176 @@
+# labsnap
+
+**一条命令，把一次实验的完整上下文冻结成可 diff、可复现的快照。**
+零服务端、零运行时依赖、快照是纯 JSON —— 可以跟着代码一起进 git。
+
+> 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
+
+状态：**v0.1.0（可用，但只有半套命令）**。已实现 `init` / `run` / `ls` / `show`；`diff` / `report` 在 v0.2。
+
+---
+
+## 它解决什么
+
+你上周跑出 `val_acc=0.82`，这周想复现，但你不知道：
+- 是哪个 commit 跑的？
+- 工作区当时有没有未提交的改动？
+- 学习率、种子、数据增强到底是多少？
+- 显卡和 torch 是哪一版？
+- 那个数到底是单次结果，还是 3 个种子的平均？
+
+**这些信息在跑完那一刻最容易拿到，事后一定补不全。** labsnap 就在跑完那一刻把它们抓下来。
+
+## 它不是什么
+
+- ❌ 不是实验追踪平台（没有服务端、没有 Web 面板、没有团队协作）
+- ❌ 不管你的超参搜索和调度
+- ❌ 不接管训练循环（只包装命令，不改你一行代码）
+- ❌ 不存模型权重（那是 dvc 的事）
+
+**什么时候你不该用它**：多人协作、需要云端面板、需要跨机器对比时 —— 去用 mlflow / wandb。它们是成熟方案，labsnap 不试图取代。
+
+---
+
+## 30 秒上手
+
+```bash
+# 1. 在项目根生成配置（可跳过，不生成也能跑）
+python -m labsnap init
+
+# 2. 用它包装你的训练命令（原来怎么写就怎么写，前面加 labsnap run --）
+python -m labsnap run -- python examples/toy_experiment.py 42
+
+# 3. 看
+python -m labsnap ls
+python -m labsnap show latest
+```
+
+装成命令后就是 `labsnap run -- ...`。当前版本可直接从源码跑，不需要 `pip install`：
+
+```bash
+git clone <你的仓库地址> && cd labsnap
+PYTHONPATH=src python -m labsnap --help
+```
+
+### 指标约定
+
+训练脚本结束前，把最终指标写进**执行目录**下的 `metrics.json`：
+
+```json
+{"val_acc": 0.9143, "final_loss": 0.6493, "epochs": 20, "lr": 0.0003, "seed": 42}
+```
+
+脚本没写这个文件也完全正常 —— labsnap 只是不记指标，不会报错。
+
+---
+
+## 真实输出（v0.1.0，本机 RTX 3060 12G）
+
+```
+$ labsnap ls
+ID                      STARTED         DUR   EXIT  STATUS   METRICS
+20261214-113018-abb856  12-14 19:30:18  0.7s  0     success  val_acc=0.9143, final_loss=0.6493, epochs=20
+20261214-113004-136646  12-14 19:30:04  0.7s  0     success  val_acc=0.9092, final_loss=0.6461, epochs=20
+```
+
+```
+$ labsnap show latest
+run      20261214-113018-abb856
+status   success   exit=0   duration=0.7s
+started  12-14 19:30:18 (local)
+command  python examples/toy_experiment.py 7
+cwd      $PROJECT
+
+代码
+  repo  不是 git 仓库（建议 git init，否则代码版本无法追溯）
+
+环境
+  python    3.13.14
+  platform  Windows-11-10.0.26200-SP0
+  host      <host>
+
+硬件
+  cpu    Intel64 Family 6 Model 151 Stepping 2, GenuineIntel
+  cores  20
+  ram    15.7 GB
+  gpu    NVIDIA GeForce RTX 3060 (12288 MiB, driver 616.92)
+
+配置
+  file    labsnap.toml
+  sha256  71d7e2758ca44563
+
+指标
+  val_acc  0.9143
+  final_loss  0.6493
+  epochs  20
+  lr  0.0003
+  seed  7
+```
+
+每次 run 落一个目录：`.labsnap/<run_id>/`，里面是 `snapshot.json`（结构化上下文）和 `stdout.log`（完整输出）。
+
+---
+
+## 快照里到底记了什么
+
+| 类别 | 内容 |
+|---|---|
+| 代码 | commit、分支、是否 dirty、改动文件数、`git diff --stat`、diff 内容哈希 |
+| 环境 | Python 版本、平台、关注包的版本、白名单环境变量 |
+| 硬件 | CPU 型号/核数、内存、GPU 型号/显存/驱动（读 `nvidia-smi`）|
+| 配置 | `labsnap.toml` 的内容与 sha256 |
+| 执行 | 完整命令行、工作目录、起止时间、耗时、退出码、状态 |
+| 指标 | `metrics.json` 内容 |
+| 日志 | 子进程 stdout+stderr 全量 |
+
+### 隐私
+
+默认开启脱敏（`[store] redact = true`）：主机名、用户名、家目录路径会被替换成 `<host>` / `<user>` / `~` / `$PROJECT`。
+采集的环境变量走**白名单**，只记那几个，不会把你的 token 写进快照。
+`.labsnap/` 默认被 `.gitignore` 排除 —— 快照留在本地，不进公开仓库。
+
+---
+
+## 几个刻意的设计取舍
+
+这些是 review 时最容易被问的点，写在前面：
+
+1. **零运行时依赖。** CLI 用标准库 `argparse`，不用 typer/click。多一个依赖就多一类"半年后升级把我干趴"的风险，而工具类项目的首要指标是"装了就能用"。
+2. **原子写。** 快照先写临时文件、`fsync`、再 `os.replace`。半个 JSON 永远不会出现在磁盘上，`ls` 不会读到坏文件。
+3. **两阶段写入。** 开跑前先落一份 `status=running` 的快照，跑完再补 `final`。进程被 kill 时磁盘上仍留着"我跑过什么"，代价是可能留下 `running*` 孤儿（`ls` 里带星号标出）。
+4. **run id 用排他建目录分配。** 光靠随机数不够：并发时两边可能抽到同一个 id。用 `mkdir(exist_ok=False)` 做最终裁决，谁先建出目录谁赢。
+5. **时间戳存 UTC，展示转本地。** 存本地时间会在换时区/夏令时后产生错序，存 UTC 是唯一稳的选择；run id 里的时间也是 UTC。
+6. **schema 带版本号，读宽容写严格。** 读取时忽略未来版本多出来的字段并告警，写入时永远写当前版本。
+
+---
+
+## 开发
+
+```bash
+# 测试（标准库 unittest，不用先装 pytest）
+PYTHONPATH=src python -m unittest discover -s tests -v
+
+# 装了 pytest 也能跑
+PYTHONPATH=src python -m pytest -q
+```
+
+当前：**31 个测试，全绿**。
+
+## 路线图
+
+- **v0.1（已完成）** `init` / `run` / `ls` / `show`，采集 + 原子存储 + 前缀解析
+- **v0.2** `diff <a> <b>`：配置差异、指标差异、代码差异；`report -o out.html`
+- **v0.3** 集成层：HF Trainer / Lightning / LeRobot 训练脚本，3 行接入
+- **v0.4** `rerun <id>`：检出对应 commit → 重跑 → 与记录比对
+- **v0.5** 多种子方差汇总，直接输出论文可用表格
+
+## 已知限制
+
+- 只读 `metrics.json`，不支持 TensorBoard / W&B 的事件文件
+- 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测
+- 中断（Ctrl+C）时会留下 `status=running` 的快照，尚未提供 `prune` 清理命令
+- 不是 git 仓库时，代码状态只有一个"不是仓库"的提示，无法追溯
+
+## License
+
+MIT

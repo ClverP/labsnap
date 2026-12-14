@@ -1,0 +1,125 @@
+"""store 模块的单元测试。
+
+用标准库 unittest，不引 pytest —— 保证 `python -m unittest` 立刻可跑，
+装了 pytest 也能照样收集（pytest 兼容 unittest.TestCase）。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from labsnap import store  # noqa: E402
+from labsnap.schema import SCHEMA_VERSION, RunInfo, Snapshot  # noqa: E402
+
+
+class TestRunId(unittest.TestCase):
+    def test_format(self):
+        run_id = store.new_run_id()
+        self.assertRegex(run_id, r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+
+    def test_unique(self):
+        # 2000 次同一秒内取名不应重复（6 位十六进制约 1670 万种）
+        ids = {store.new_run_id() for _ in range(2000)}
+        self.assertEqual(len(ids), 2000)
+
+
+class TestAllocateRunId(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.store_dir = ".labsnap"
+
+    def test_returns_id_with_dir_created(self):
+        run_id = store.allocate_run_id(self.root, self.store_dir)
+        self.assertTrue(store.run_dir(self.root, self.store_dir, run_id).is_dir())
+
+    def test_skips_existing_dir(self):
+        first = store.allocate_run_id(self.root, self.store_dir)
+        second = store.allocate_run_id(self.root, self.store_dir)
+        self.assertNotEqual(first, second)
+
+    def test_gives_up_loudly(self):
+        with self.assertRaises(RuntimeError):
+            store.allocate_run_id(self.root, self.store_dir, attempts=0)
+
+
+class TestAtomicWrite(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def test_write_json_roundtrip(self):
+        target = self.tmp / "deep" / "nested" / "a.json"
+        store.atomic_write_json(target, {"k": "中文", "n": 1})
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"k": "中文", "n": 1})
+
+    def test_no_tmp_left_behind(self):
+        target = self.tmp / "a.json"
+        store.atomic_write_json(target, {"a": 1})
+        leftovers = [p.name for p in self.tmp.iterdir() if p.name.startswith(".tmp-")]
+        self.assertEqual(leftovers, [])
+
+
+class TestSnapshotSchema(unittest.TestCase):
+    def test_roundtrip(self):
+        snap = Snapshot(labsnap_version="0.1.0", run=RunInfo(id="x", command=["python", "a.py"]))
+        again = Snapshot.from_dict(snap.to_dict(), strict=True)
+        self.assertEqual(again.run.command, ["python", "a.py"])
+        self.assertEqual(again.schema_version, SCHEMA_VERSION)
+
+    def test_unknown_field_ignored(self):
+        raw = {"schema_version": SCHEMA_VERSION, "run": {"id": "x", "future_field": 1}}
+        snap = Snapshot.from_dict(raw)
+        self.assertEqual(snap.run.id, "x")
+
+    def test_version_mismatch_strict_raises(self):
+        with self.assertRaises(ValueError):
+            Snapshot.from_dict({"schema_version": 999}, strict=True)
+
+
+class TestResolve(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.store_dir = ".labsnap"
+        for run_id in ("20260101-000000-aaaa", "20260102-000000-bbbb"):
+            store.save_snapshot(self.root, self.store_dir, Snapshot(run=RunInfo(id=run_id)))
+
+    def test_latest(self):
+        self.assertEqual(
+            store.resolve_run_id(self.root, self.store_dir, "latest"), "20260102-000000-bbbb"
+        )
+
+    def test_prefix(self):
+        self.assertEqual(
+            store.resolve_run_id(self.root, self.store_dir, "20260101"), "20260101-000000-aaaa"
+        )
+
+    def test_full_id(self):
+        self.assertEqual(
+            store.resolve_run_id(self.root, self.store_dir, "20260101-000000-aaaa"),
+            "20260101-000000-aaaa",
+        )
+
+    def test_missing_raises(self):
+        with self.assertRaises(store.SnapshotNotFound):
+            store.resolve_run_id(self.root, self.store_dir, "20990101")
+
+    def test_ambiguous_raises(self):
+        store.save_snapshot(self.root, self.store_dir, Snapshot(run=RunInfo(id="20260101-000001-cccc")))
+        with self.assertRaises(store.AmbiguousRunId):
+            store.resolve_run_id(self.root, self.store_dir, "20260101-00000")
+
+    def test_list_sorted_desc(self):
+        ids = store.list_run_ids(self.root, self.store_dir)
+        self.assertEqual(ids[0], "20260102-000000-bbbb")
+
+
+if __name__ == "__main__":
+    unittest.main()

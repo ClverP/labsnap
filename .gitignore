@@ -1,0 +1,22 @@
+# 运行快照：本地保存，默认不进 git（含本机路径、主机名等信息）
+.labsnap/
+
+# 示例实验生成的指标文件（属于运行产物）
+metrics.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store

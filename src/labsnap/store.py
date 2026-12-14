@@ -1,0 +1,157 @@
+"""快照的落盘与检索。
+
+两个关键点，都用标准库硬做，不引依赖：
+
+1. **原子写**：先写临时文件、fsync、再 os.replace。
+   好处是——半个快照永远不会出现在磁盘上，`ls` 不会读到坏 JSON。
+2. **ID 前缀解析**：支持 `labsnap show latest`、`labsnap show 20261214` 这种写法
+   （和 git 的短哈希一个思路）。前缀有歧义时明确报错，不做猜。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .schema import Snapshot
+
+SNAPSHOT_NAME = "snapshot.json"
+LOG_NAME = "stdout.log"
+LATEST_ALIASES = ("latest", "last", "@")
+
+
+class SnapshotNotFound(FileNotFoundError):
+    pass
+
+
+class AmbiguousRunId(ValueError):
+    pass
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def new_run_id(now: datetime | None = None) -> str:
+    """20261214-193245-a3f1c9：可读的时间 + 6 位随机。
+
+    为什么是 6 位而不是 4 位：4 位十六进制只有 65536 种，同一秒内并发跑
+    200 次时按生日问题约有 30% 概率撞车（这不是理论洁癖，单元测试真的撞到了）。
+    6 位把同一秒的碰撞概率压到千分之一量级；再配合 allocate_run_id 的
+    排他建目录，才真正安全。
+    """
+    now = now or utc_now()
+    return f"{now.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}"
+
+
+def allocate_run_id(project_root: Path | str, store_dir: str, *, attempts: int = 16) -> str:
+    """生成一个磁盘上确实不存在的 run id。
+
+    仅靠随机数不够（并发时两边可能抽到同一个 id 并同时开始写），
+    这里用"排他 mkdir"做最终裁决：谁先建出目录谁赢，另一个重抽。
+    """
+    for _ in range(attempts):
+        candidate = new_run_id()
+        try:
+            run_dir(project_root, store_dir, candidate).mkdir(parents=True, exist_ok=False)
+        except FileExistsError:
+            continue
+        return candidate
+    raise RuntimeError(f"连续 {attempts} 次都没能分配到空闲 run id，请检查 {store_dir} 目录")
+
+
+def runs_root(project_root: Path | str, store_dir: str) -> Path:
+    return Path(project_root) / store_dir
+
+
+def run_dir(project_root: Path | str, store_dir: str, run_id: str) -> Path:
+    return runs_root(project_root, store_dir) / run_id
+
+
+def ensure_dir(path: Path | str) -> Path:
+    p = Path(path)
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def atomic_write_text(path: Path | str, text: str, *, encoding: str = "utf-8") -> Path:
+    path = Path(path)
+    ensure_dir(path.parent)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-", suffix=path.suffix)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def atomic_write_json(path: Path | str, data: Any) -> Path:
+    return atomic_write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def save_snapshot(project_root: Path | str, store_dir: str, snap: Snapshot) -> Path:
+    """写快照，返回该 run 的目录。同一 id 多次调用会覆盖——这是刻意的，
+    `run` 命令靠它实现"先写 running、跑完再补 final"两阶段写入。
+    """
+    directory = ensure_dir(run_dir(project_root, store_dir, snap.run.id))
+    atomic_write_json(directory / SNAPSHOT_NAME, snap.to_dict())
+    return directory
+
+
+def load_raw(project_root: Path | str, store_dir: str, run_id: str) -> dict[str, Any]:
+    path = run_dir(project_root, store_dir, run_id) / SNAPSHOT_NAME
+    if not path.is_file():
+        raise SnapshotNotFound(f"找不到快照：{path}")
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_snapshot(project_root: Path | str, store_dir: str, run_id: str) -> Snapshot:
+    return Snapshot.from_dict(load_raw(project_root, store_dir, run_id))
+
+
+def list_run_ids(project_root: Path | str, store_dir: str) -> list[str]:
+    """按时间倒序返回所有 run id（目录名本身有序，不用读文件）。"""
+    root = runs_root(project_root, store_dir)
+    if not root.is_dir():
+        return []
+    ids = [p.name for p in root.iterdir() if (p / SNAPSHOT_NAME).is_file()]
+    return sorted(ids, reverse=True)
+
+
+def resolve_run_id(project_root: Path | str, store_dir: str, ref: str) -> str:
+    """把 latest / 完整 id / 唯一前缀 解析成完整 id。"""
+    ids = list_run_ids(project_root, store_dir)
+    if not ids:
+        raise SnapshotNotFound("还没有任何快照，先跑一次 `labsnap run -- <命令>`")
+
+    if ref in LATEST_ALIASES:
+        return ids[0]
+    if ref in ids:
+        return ref
+
+    matches = [i for i in ids if i.startswith(ref)]
+    if len(matches) == 1:
+        return matches[0]
+    if not matches:
+        raise SnapshotNotFound(f"没有匹配 {ref!r} 的快照")
+    raise AmbiguousRunId(
+        f"{ref!r} 有 {len(matches)} 个候选，请多给几位：" + ", ".join(matches[:5])
+    )

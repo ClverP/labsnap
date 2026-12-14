@@ -1,0 +1,22 @@
+# labsnap 配置 —— 只描述"采集什么"，不描述实验参数。
+# 删掉本文件 labsnap 也能跑，只是全部用默认值。
+
+[project]
+name = "labsnap"
+note = ""
+
+[store]
+# 快照存放目录（相对项目根）。默认已被 .gitignore 排除。
+dir = ".labsnap"
+# 脱敏：把主机名、用户名、家目录路径替换成占位符。除非你清楚后果，别关。
+redact = true
+
+[collect]
+# 只采集这些环境变量。别把 token 加进来。
+env_whitelist = ["CUDA_VISIBLE_DEVICES", "PYTHONHASHSEED", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NCCL_DEBUG"]
+# 只记录这些包的版本；没装的会跳过。
+packages = ["torch", "numpy", "transformers", "datasets", "accelerate", "peft", "scikit-learn"]
+
+[metrics]
+# 训练脚本在结束前把最终指标写到这个文件（相对执行目录）。
+path = "metrics.json"

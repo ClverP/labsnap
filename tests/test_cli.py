@@ -1,0 +1,170 @@
+"""CLI 端到端测试：真的起子进程跑 `python -m labsnap`。
+
+这样测的是用户实际看到的行为，不是内部函数的假设。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+
+
+def _env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+class CliTestBase(unittest.TestCase):
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.work, ignore_errors=True)
+
+    def cli(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "-m", "labsnap", *args],
+            cwd=str(self.work),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=_env(),
+        )
+
+    def latest_snapshot(self) -> dict:
+        runs_dir = self.work / ".labsnap"
+        dirs = sorted(p for p in runs_dir.iterdir() if p.is_dir())
+        return json.loads((dirs[-1] / "snapshot.json").read_text(encoding="utf-8"))
+
+
+class TestInit(CliTestBase):
+    def test_creates_config(self):
+        result = self.cli("init")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.work / "labsnap.toml").is_file())
+
+    def test_does_not_overwrite_without_force(self):
+        self.cli("init")
+        config = self.work / "labsnap.toml"
+        config.write_text("# hand edited\n", encoding="utf-8")
+        self.cli("init")
+        self.assertEqual(config.read_text(encoding="utf-8"), "# hand edited\n")
+
+    def test_force_overwrites(self):
+        self.cli("init")
+        (self.work / "labsnap.toml").write_text("# hand edited\n", encoding="utf-8")
+        self.cli("init", "--force")
+        self.assertIn("[project]", (self.work / "labsnap.toml").read_text(encoding="utf-8"))
+
+
+class TestRun(CliTestBase):
+    def test_success_records_metrics(self):
+        script = (
+            "import json;"
+            "json.dump({'val_acc': 0.91, 'final_loss': 0.12}, open('metrics.json','w'))"
+        )
+        result = self.cli("run", "--", sys.executable, "-c", script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        snap = self.latest_snapshot()
+        self.assertEqual(snap["run"]["status"], "success")
+        self.assertEqual(snap["run"]["exit_code"], 0)
+        self.assertEqual(snap["metrics"]["data"]["val_acc"], 0.91)
+        self.assertGreater(snap["run"]["duration_s"], 0)
+        self.assertTrue(snap["run"]["ended_at"])
+
+    def test_failure_exit_code_propagates(self):
+        result = self.cli("run", "--", sys.executable, "-c", "import sys; sys.exit(3)")
+        self.assertEqual(result.returncode, 3)
+
+        snap = self.latest_snapshot()
+        self.assertEqual(snap["run"]["status"], "failed")
+        self.assertEqual(snap["run"]["exit_code"], 3)
+
+    def test_log_written(self):
+        script = "print('hello-from-child')"
+        self.cli("run", "--", sys.executable, "-c", script)
+        runs_dir = self.work / ".labsnap"
+        run_path = sorted(p for p in runs_dir.iterdir() if p.is_dir())[-1]
+        log = (run_path / "stdout.log").read_text(encoding="utf-8", errors="replace")
+        self.assertIn("hello-from-child", log)
+
+    def test_no_command_is_user_error(self):
+        result = self.cli("run")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("没有要执行的命令", result.stderr)
+
+    def test_missing_metrics_file_is_not_an_error(self):
+        result = self.cli("run", "--", sys.executable, "-c", "print(1)")
+        self.assertEqual(result.returncode, 0)
+        snap = self.latest_snapshot()
+        self.assertEqual(snap["metrics"]["data"], {})
+
+    def test_hardware_collected(self):
+        self.cli("run", "--", sys.executable, "-c", "pass")
+        snap = self.latest_snapshot()
+        self.assertGreater(snap["hardware"]["cpu_count"], 0)
+
+
+class TestLsShow(CliTestBase):
+    def setUp(self):
+        super().setUp()
+        self.cli("run", "--", sys.executable, "-c", "print(1)")
+
+    def test_ls_lists_run(self):
+        result = self.cli("ls")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SUCCESS", result.stdout.upper())
+
+    def test_ls_on_empty_project(self):
+        empty = Path(tempfile.mkdtemp())
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "labsnap", "ls"],
+                cwd=str(empty),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=_env(),
+            )
+            self.assertEqual(result.returncode, 0)
+            self.assertIn("还没有任何快照", result.stdout)
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
+
+    def test_show_latest(self):
+        result = self.cli("show", "latest")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("run", result.stdout)
+
+    def test_show_json_parses(self):
+        result = self.cli("show", "latest", "--json")
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["schema_version"], 1)
+
+    def test_show_unknown_id_returns_2(self):
+        result = self.cli("show", "20990101")
+        self.assertEqual(result.returncode, 2)
+
+
+class TestNotImplemented(CliTestBase):
+    def test_diff_is_planned(self):
+        result = self.cli("diff")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("尚未实现", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
