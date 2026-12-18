@@ -224,5 +224,78 @@ class TestDiffReport(CliTestBase):
         self.assertTrue((self.work / "report.html").is_file())
 
 
+class TestOnlyAndDoctor(CliTestBase):
+    def _run_with_acc(self, acc: float) -> None:
+        script = f"import json;json.dump({{'val_acc': {acc}}}, open('metrics.json','w'))"
+        self.assertEqual(self.cli("run", "--", sys.executable, "-c", script).returncode, 0)
+
+    def test_only_filters_sections(self):
+        self._run_with_acc(0.8)
+        self._run_with_acc(0.9)
+        result = self.cli("diff", "--only", "metrics")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("指标", result.stdout)
+        self.assertNotIn("\n执行\n", result.stdout)
+        self.assertNotIn("\n环境\n", result.stdout)
+
+    def test_only_accepts_english_alias(self):
+        self._run_with_acc(0.8)
+        self._run_with_acc(0.9)
+        result = self.cli("diff", "--only", "exec,metrics")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("\n执行\n", result.stdout)
+        self.assertIn("\n指标\n", result.stdout)
+        self.assertNotIn("\n环境\n", result.stdout)
+
+    def test_only_unknown_section_is_user_error(self):
+        self._run_with_acc(0.8)
+        self._run_with_acc(0.9)
+        result = self.cli("diff", "--only", "不存在")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("不认识的节", result.stderr)
+
+    def test_doctor_passes_on_clean_project(self):
+        (self.work / ".gitignore").write_text(".labsnap/\n", encoding="utf-8")
+        self.cli("init")
+        result = self.cli("doctor")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("[ok]", result.stdout)
+
+    def test_doctor_fails_without_gitignore(self):
+        self.cli("init")
+        self._run_with_acc(0.8)
+        result = self.cli("doctor")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("[fail]", result.stdout)
+
+
+class TestExportCommand(CliTestBase):
+    def _run(self) -> None:
+        script = "import json;json.dump({'val_acc': 0.91}, open('metrics.json','w'))"
+        self.assertEqual(self.cli("run", "--", sys.executable, "-c", script).returncode, 0)
+
+    def test_export_writes_redacted_file(self):
+        self._run()
+        result = self.cli("export", "-o", "share.json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = (self.work / "share.json").read_text(encoding="utf-8")
+        data = json.loads(text)
+        self.assertEqual(data["env"]["hostname"], "<host>")
+        self.assertNotIn("Users", json.dumps(data["env"], ensure_ascii=False))
+        self.assertIn("val_acc", text)
+
+    def test_export_default_name(self):
+        self._run()
+        result = self.cli("export")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        files = list(self.work.glob("labsnap-*.json"))
+        self.assertEqual(len(files), 1, result.stdout)
+
+    def test_export_unknown_id(self):
+        self._run()
+        result = self.cli("export", "20990101")
+        self.assertEqual(result.returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

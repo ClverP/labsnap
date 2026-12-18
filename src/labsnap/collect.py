@@ -55,15 +55,30 @@ def sha256_file(path: Path | str) -> str:
     return h.hexdigest()
 
 
+def _path_variants(path: str) -> set[str]:
+    """同一个目录在 Windows 上可能有反斜杠、正斜杠（Git Bash / WSL 风格）两种写法。
+
+    只按 str(Path) 的一种写法替换会漏掉另一种 —— 漏掉就等于没脱敏。
+    """
+    if not path:
+        return set()
+    forward = path.replace("\\", "/")
+    back = forward.replace("/", "\\")
+    return {p for p in (path, forward, back) if p}
+
+
 def redact_path(text: str, root: Path) -> str:
     """把项目根和家目录换成占位符，防止快照里出现 `C:\\Users\\你的名字`。"""
     if not text:
         return text
-    out = text.replace(str(root), "$PROJECT")
+    out = text
+    for variant in _path_variants(str(root)):
+        out = out.replace(variant, "$PROJECT")
     for home_attr in ("USERPROFILE", "HOME"):
         home = os.environ.get(home_attr)
         if home:
-            out = out.replace(home, "~")
+            for variant in _path_variants(home):
+                out = out.replace(variant, "~")
     return out
 
 

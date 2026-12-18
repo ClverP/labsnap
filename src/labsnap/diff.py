@@ -10,9 +10,39 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Sequence
 
 from .schema import Snapshot
+
+# `diff --only` 接受中文节名，也接受英文别名（命令行里敲中文麻烦）
+SECTION_NAMES = ("执行", "代码", "配置", "指标", "环境", "硬件")
+SECTION_ALIASES = {
+    "exec": "执行",
+    "code": "代码",
+    "config": "配置",
+    "metrics": "指标",
+    "env": "环境",
+    "hardware": "硬件",
+}
+
+
+def filter_sections(sections: list["Section"], wanted: Sequence[str]) -> list["Section"]:
+    """按 `--only` 过滤节。未知名字抛 ValueError（由 CLI 转成可读提示）。"""
+    keep: list[str] = []
+    unknown: list[str] = []
+    for raw in wanted:
+        name = SECTION_ALIASES.get(raw.strip().lower(), raw.strip())
+        if name in SECTION_NAMES:
+            keep.append(name)
+        else:
+            unknown.append(raw)
+    if unknown:
+        raise ValueError(
+            f"不认识的节：{', '.join(unknown)}。可选：{', '.join(SECTION_NAMES)}"
+            f"（英文别名：{', '.join(SECTION_ALIASES)}）"
+        )
+    # 保持固定节序，而不是用户输入顺序 —— 输出稳定，便于 diff 两次结果
+    return [section for section in sections if section.name in keep]
 
 
 @dataclass

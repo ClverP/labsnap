@@ -31,7 +31,9 @@ from .collect import (
     scalar_summary,
 )
 from .config import CONFIG_NAME, find_project_root, load_config, write_default_config
-from .diff import DiffResult, diff_snapshots, format_change
+from .diff import DiffResult, diff_snapshots, filter_sections, format_change
+from .doctor import has_failure, run_checks
+from .export import write_export
 from .report import render_report
 from .schema import RunInfo, Snapshot
 
@@ -414,6 +416,12 @@ def cmd_diff(args: argparse.Namespace) -> int:
     result = diff_snapshots(snap_a, snap_b)
     result.warnings = _commit_warnings(root, [("A", snap_a), ("B", snap_b)])
 
+    if args.only:
+        try:
+            result.sections = filter_sections(result.sections, args.only.split(","))
+        except ValueError as exc:
+            raise LabsnapError(str(exc)) from exc
+
     if args.json:
         payload = {
             "a": result.a_id,
@@ -478,6 +486,51 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- export
+
+
+def cmd_export(args: argparse.Namespace) -> int:
+    root = find_project_root()
+    cfg = load_config(root)
+    run_id = store.resolve_run_id(root, cfg.store_dir, args.run_id)
+    snap = store.load_snapshot(root, cfg.store_dir, run_id)
+
+    output = Path(args.output) if args.output else Path(f"labsnap-{run_id.split('-')[0]}-{run_id[-6:]}.json")
+    write_export(snap, root, output)
+
+    print(f"[labsnap] 导出：{output.resolve()}")
+    print(f"          run   {run_id}")
+    print("          已强制脱敏（主机名 / 用户名 / 绝对路径）；不含 stdout 日志。")
+    return 0
+
+
+# --------------------------------------------------------------------------- doctor
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    root = find_project_root()
+    cfg = load_config(root)
+
+    findings = run_checks(root, cfg)
+    print(f"[labsnap] doctor  ({root})\n")
+    for finding in findings:
+        print(f"  [{finding.level}]  {finding.name}  {finding.detail}")
+        if finding.hint and finding.level != "ok":
+            print(f"           → {finding.hint}")
+
+    failed = has_failure(findings)
+    warned = sum(1 for f in findings if f.level == "warn")
+    print()
+    if failed:
+        print("结论：有 fail 项，先修掉再用 —— 尤其注意泄漏类问题。")
+        return 1
+    if warned:
+        print(f"结论：{warned} 项警告，不阻塞使用，但建议处理。")
+        return 0
+    print("结论：全部通过。")
+    return 0
+
+
 # --------------------------------------------------------------------------- 参数树
 
 
@@ -517,7 +570,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_diff.add_argument("a", nargs="?", help="快照 A（旧）/ 或唯一给定的那次")
     p_diff.add_argument("b", nargs="?", help="快照 B（新）")
     p_diff.add_argument("--json", action="store_true", help="机器可读输出")
+    p_diff.add_argument(
+        "--only",
+        default="",
+        help="只比这几节，逗号分隔（执行,代码,配置,指标,环境,硬件；英文别名 exec/code/config/metrics/env/hardware）",
+    )
     p_diff.set_defaults(handler=cmd_diff)
+
+    p_doctor = sub.add_parser(
+        "doctor",
+        help="自检：配置、忽略规则、脱敏、敏感变量、中断残留、commit 锚点",
+        description="只读检查，不改任何文件。有 fail 项返回码为 1。",
+    )
+    p_doctor.set_defaults(handler=cmd_doctor)
+
+    p_export = sub.add_parser(
+        "export",
+        help="导出一份脱敏后的快照 JSON，可发给别人",
+        description="强制脱敏（不看 [store] redact 配置），不含 stdout 日志。",
+    )
+    p_export.add_argument("run_id", nargs="?", default="latest", help="默认 latest")
+    p_export.add_argument("-o", "--output", default="", help="输出文件（默认 labsnap-<日期>-<id>.json）")
+    p_export.set_defaults(handler=cmd_export)
 
     p_report = sub.add_parser(
         "report",
