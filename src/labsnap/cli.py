@@ -36,6 +36,7 @@ from .doctor import has_failure, run_checks
 from .export import write_export
 from .report import render_report
 from .schema import RunInfo, Snapshot
+from .verify import verify_snapshot
 
 # commit 失效时的提示文案，show / diff 共用
 _COMMIT_WARNINGS = {
@@ -504,6 +505,45 @@ def cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- verify
+
+
+def cmd_verify(args: argparse.Namespace) -> int:
+    root = find_project_root()
+    cfg = load_config(root)
+    run_id = store.resolve_run_id(root, cfg.store_dir, args.run_id)
+    snap = store.load_snapshot(root, cfg.store_dir, run_id)
+    report = verify_snapshot(snap, root)
+
+    if args.json:
+        print(json.dumps({
+            "run_id": report.run_id,
+            "verdict": report.verdict,
+            "has_failure": report.has_failure,
+            "warnings": report.warnings,
+            "checks": vars_list(report.checks),
+        }, ensure_ascii=False, indent=2))
+        return 1 if report.has_failure else 0
+
+    print(f"[labsnap] verify  {report.run_id}\n")
+    for check in report.checks:
+        print(f"  [{check.level}]  {check.name}  {check.detail}")
+        if check.hint and check.level != "ok":
+            print(f"           → {check.hint}")
+    print(f"\n结论：{report.verdict}")
+
+    if report.has_failure:
+        print("      有 fail 项：这次记录无法忠实还原，直接重跑会得到不可比的结果。")
+        return 1
+    if report.warnings:
+        print(f"      有 {report.warnings} 项偏差提醒，重放结果只能当参考。")
+    return 0
+
+
+def vars_list(checks: Sequence[Any]) -> list[dict[str, Any]]:
+    return [{"level": c.level, "name": c.name, "detail": c.detail, "hint": c.hint} for c in checks]
+
+
 # --------------------------------------------------------------------------- doctor
 
 
@@ -583,6 +623,15 @@ def build_parser() -> argparse.ArgumentParser:
         description="只读检查，不改任何文件。有 fail 项返回码为 1。",
     )
     p_doctor.set_defaults(handler=cmd_doctor)
+
+    p_verify = sub.add_parser(
+        "verify",
+        help="检查一条快照现在还能不能忠实重放（只读，不跑训练）",
+        description="检查 commit 可达性、工作区是否干净、命令可执行、Python/包版本/GPU 是否一致。不可重放返回码为 1。",
+    )
+    p_verify.add_argument("run_id", nargs="?", default="latest", help="默认 latest")
+    p_verify.add_argument("--json", action="store_true", help="机器可读输出")
+    p_verify.set_defaults(handler=cmd_verify)
 
     p_export = sub.add_parser(
         "export",

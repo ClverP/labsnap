@@ -5,9 +5,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.3.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export`。
+状态：**v0.4.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 14 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 16 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ---
 
@@ -59,6 +59,9 @@ python -m labsnap doctor
 
 # 7. 导出一份脱敏快照，发给导师或贴 issue
 python -m labsnap export latest -o share.json
+
+# 8. 只读检查：这条快照现在还能不能忠实重放
+python -m labsnap verify latest
 ```
 
 装成命令后就是 `labsnap run -- ...`。当前版本可直接从源码跑，不需要 `pip install`：
@@ -154,6 +157,24 @@ B  20261214-113105-611700
 
 **注意最后那行 `[!]`** —— 这正是我重写 git 历史（改 noreply 邮箱）之后的真实后果：commit hash 变了，旧快照的追踪锚点失效。labsnap 会主动告警，而不是假装一切正常。详见 [design-notes 第 3 条](docs/design-notes.md)。
 
+### `labsnap verify`
+
+```
+$ labsnap verify latest
+  [ok]    原实验状态  success
+  [ok]    命令  python examples/toy_experiment.py 2026
+  [ok]    可执行文件  python → ...
+  [fail]  commit  64e9974 已不在当前分支历史（历史被重写或来自其他分支）
+           → 从原分支找回，或在设计笔记第 3 条的背景下接受不可追溯
+  [ok]    工作区  记录时干净
+  [ok]    Python  3.13.14
+  [ok]    GPU  NVIDIA GeForce RTX 3060
+
+结论：不可重放
+```
+`fail` = 无法忠实还原（任何一条即不可重放，退出码 1）；`warn` = 能重放但有偏差（版本不同、GPU 不同）；`ok` = 一致。
+**判据不是"commit 还在"**：工作区当时是脏的也算不可重放 —— 未提交的代码改动找不回来。详见 [design-notes 第 16 条](docs/design-notes.md)。
+
 ---
 
 ## 快照里到底记了什么
@@ -199,24 +220,28 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 PYTHONPATH=src python -m pytest -q
 ```
 
-当前：**83 个测试，全绿**。
+当前：**96 个测试，全绿**。
 
 ## 路线图
 
 - **v0.1（已完成）** `init` / `run` / `ls` / `show`，采集 + 原子存储 + 前缀解析
 - **v0.2（已完成）** `diff`（六节对比，支持 `--json` 与 `--only`）、`report`（单文件 HTML，单次或两次对比）、commit 失效检测
-- **v0.3（已完成）** `doctor`（8 项自检：配置 / 忽略规则 / 脱敏 / 敏感变量 / git / 快照 / 中断残留 / commit 锚点）、`export`（强制脱敏的分享快照，不含日志）
-- **v0.4（下一步）** 集成层：HF Trainer / Lightning / LeRobot 回调 —— **需要先装 torch/transformers 才能实测，待用户确认后再做**
-- **v0.5** `prune` 清理中断残留（要先解决"怎么判断进程是否还活着"—— 需要记录 pid）、`rerun` 复现、多种子方差汇总
+- **v0.3（已完成）** `doctor`（8 项自检）、`export`（强制脱敏的分享快照，不含日志）
+- **v0.4（已完成）** `verify`：只读检查一条快照现在还能不能忠实重放（commit 可达性 / 工作区脏 / 命令可执行 / Python、包、GPU 是否一致），按 fail / warn / ok 三层给结论
+- **v0.5（待定，要先解决用户决策）**
+  - 集成层：HF Trainer / Lightning / LeRobot —— 需装 torch/transformers 才能实测
+  - `prune` 清理中断残留 —— 要先定 pid 记录方案，且删文件需要明确授权
+  - `rerun` 真正重跑 —— 建立在 `verify` 之上，先过 verify 再跑
 
 ## 已知限制
 
 - 只读 `metrics.json`，不支持 TensorBoard / W&B 的事件文件
 - 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测
 - 中断（Ctrl+C）时会留下 `status=running` 的快照，尚未提供 `prune` 清理命令（`doctor` 会列出来）
-- 不是 git 仓库时，代码状态只有一个"不是仓库"的提示，无法追溯
-- 快照记录的 commit 如果因为重写历史而失效，`show` 会告警，但无法自动修复锚点
+- 不是 git 仓库时（或没有 commit 时），`verify` 会判不可重放 —— 这是真的不可追溯，不是误报
+- 快照记录的 commit 如果因为重写历史而失效，`show` / `verify` 会告警，但无法自动修复锚点
 - `export` 只导结构化上下文，日志需要自己决定是否另发
+- `verify` 只做静态检查，不验证"重跑出来的数值是否与记录一致"（那需要真的跑一遍）
 
 ## License
 

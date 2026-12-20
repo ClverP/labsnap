@@ -297,5 +297,41 @@ class TestExportCommand(CliTestBase):
         self.assertEqual(result.returncode, 2)
 
 
+class TestVerifyCommand(CliTestBase):
+    def _git(self, *args: str) -> None:
+        result = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=str(self.work), capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def _init_repo(self) -> None:
+        (self.work / ".gitignore").write_text(".labsnap/\nmetrics.json\n", encoding="utf-8")
+        self._git("init", "-b", "main")
+        self._git("add", ".gitignore")
+        self._git("commit", "-m", "init")
+
+    def test_clean_run_is_replayable(self):
+        self._init_repo()
+        self.assertEqual(self.cli("run", "--", sys.executable, "-c", "print(1)").returncode, 0)
+        result = self.cli("verify", "latest")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("可重放", result.stdout)
+
+    def test_no_git_is_not_replayable(self):
+        self.assertEqual(self.cli("run", "--", sys.executable, "-c", "print(1)").returncode, 0)
+        result = self.cli("verify")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("不可重放", result.stdout)
+
+    def test_verify_json(self):
+        self._init_repo()
+        self.cli("run", "--", sys.executable, "-c", "print(1)")
+        result = self.cli("verify", "latest", "--json")
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload["run_id"].count("-"), 2)
+        self.assertIn("checks", payload)
+
+
 if __name__ == "__main__":
     unittest.main()
