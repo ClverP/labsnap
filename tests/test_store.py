@@ -26,10 +26,16 @@ class TestRunId(unittest.TestCase):
         run_id = store.new_run_id()
         self.assertRegex(run_id, r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 
-    def test_unique(self):
-        # 2000 次同一秒内取名不应重复（6 位十六进制约 1670 万种）
-        ids = {store.new_run_id() for _ in range(2000)}
-        self.assertEqual(len(ids), 2000)
+    def test_format_many(self):
+        """只断言格式，不断言"随机不重复"。
+
+        背景（design-notes 第 17 条）：原测试断言"同一秒内 2000 个 id 全部唯一"，
+        但 6 位十六进制、2000 次抽样下每次约有 11% 概率撞车 —— 这个测试本身就是
+        flaky 来源，CI 上直接红了。唯一性不靠随机数保证（靠 allocate_run_id 的
+        排他 mkdir，见下），概率断言删掉。
+        """
+        for _ in range(50):
+            self.assertRegex(store.new_run_id(), r"^\d{8}-\d{6}-[0-9a-f]{6}$")
 
 
 class TestAllocateRunId(unittest.TestCase):
@@ -49,6 +55,19 @@ class TestAllocateRunId(unittest.TestCase):
     def test_gives_up_loudly(self):
         with self.assertRaises(RuntimeError):
             store.allocate_run_id(self.root, self.store_dir, attempts=0)
+
+    def test_retries_until_id_is_free(self):
+        """确定性地验证"撞了就重抽"：把 new_run_id 固定成先撞 3 次再换新。"""
+        from unittest import mock
+
+        seq = ["20261214-000000-aaaaaa"] * 3 + ["20261214-000000-bbbbbb"]
+        gen = iter(seq)
+        with mock.patch.object(store, "new_run_id", side_effect=lambda: next(gen)):
+            first = store.allocate_run_id(self.root, self.store_dir)
+            second = store.allocate_run_id(self.root, self.store_dir)
+
+        self.assertEqual(first, "20261214-000000-aaaaaa")
+        self.assertEqual(second, "20261214-000000-bbbbbb")
 
 
 class TestAtomicWrite(unittest.TestCase):
