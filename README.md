@@ -10,9 +10,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.4.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify`。
+状态：**v0.5.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 18 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 20 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ---
 
@@ -67,6 +67,15 @@ python -m labsnap export latest -o share.json
 
 # 8. 只读检查：这条快照现在还能不能忠实重放
 python -m labsnap verify latest
+
+# 9. 重跑并比对指标（先过 verify；有 fail 项默认拒绝，--force 才硬跑）
+python -m labsnap rerun latest
+python -m labsnap rerun latest --dry-run
+python -m labsnap rerun latest --tol 1e-6
+
+# 10. 清理停在 running 的中断残留（默认只列出，--force 才删）
+python -m labsnap prune
+python -m labsnap prune --force
 ```
 
 装成命令后就是 `labsnap run -- ...`。当前版本可直接从源码跑，不需要 `pip install`：
@@ -225,28 +234,30 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 PYTHONPATH=src python -m pytest -q
 ```
 
-当前：**96 个测试，全绿**。
+当前：**108 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13）。
 
 ## 路线图
 
 - **v0.1（已完成）** `init` / `run` / `ls` / `show`，采集 + 原子存储 + 前缀解析
 - **v0.2（已完成）** `diff`（六节对比，支持 `--json` 与 `--only`）、`report`（单文件 HTML，单次或两次对比）、commit 失效检测
 - **v0.3（已完成）** `doctor`（8 项自检）、`export`（强制脱敏的分享快照，不含日志）
-- **v0.4（已完成）** `verify`：只读检查一条快照现在还能不能忠实重放（commit 可达性 / 工作区脏 / 命令可执行 / Python、包、GPU 是否一致），按 fail / warn / ok 三层给结论
-- **v0.5（待定，要先解决用户决策）**
+- **v0.4（已完成）** `verify`：只读检查一条快照现在还能不能忠实重放，按 fail / warn / ok 三层给结论
+- **v0.5（已完成）** `rerun`：先过 `verify` 再重跑，逐项比对指标（`--tol` 容差、`--dry-run`、`--force`）；`prune`：清理停在 `running` 的孤儿快照（默认 dry-run，`--force` 才删）
+- **v0.6（待定）**
   - 集成层：HF Trainer / Lightning / LeRobot —— 需装 torch/transformers 才能实测
-  - `prune` 清理中断残留 —— 要先定 pid 记录方案，且删文件需要明确授权
-  - `rerun` 真正重跑 —— 建立在 `verify` 之上，先过 verify 再跑
+  - 多种子方差汇总，直接输出论文可用表格
+  - TensorBoard `events.out.tfevents` 纯标准库读取
 
 ## 已知限制
 
 - 只读 `metrics.json`，不支持 TensorBoard / W&B 的事件文件
-- 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测
-- 中断（Ctrl+C）时会留下 `status=running` 的快照，尚未提供 `prune` 清理命令（`doctor` 会列出来）
+- 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测（但 CI 在 ubuntu 上跑通了测试）
+- 中断（Ctrl+C）时会留下 `status=running` 的快照；`prune` 只能按"开始时间超过 N 分钟"判断，**不能确认进程是否还活着**（没有记 pid）
 - 不是 git 仓库时（或没有 commit 时），`verify` 会判不可重放 —— 这是真的不可追溯，不是误报
 - 快照记录的 commit 如果因为重写历史而失效，`show` / `verify` 会告警，但无法自动修复锚点
+- `rerun` 的比对是逐指标数值比对（默认要求完全一致，可给 `--tol`），不做统计检验；且 `rerun` 会生成一条新快照，不会覆盖原记录
 - `export` 只导结构化上下文，日志需要自己决定是否另发
-- `verify` 只做静态检查，不验证"重跑出来的数值是否与记录一致"（那需要真的跑一遍）
+- `verify` 只做静态检查，不验证"重跑出来的数值是否与记录一致"（那是 `rerun` 的事）
 
 ## License
 

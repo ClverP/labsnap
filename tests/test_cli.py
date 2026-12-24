@@ -16,6 +16,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
+if str(SRC) not in sys.path:
+    sys.path.insert(0, str(SRC))
+
+from labsnap import store  # noqa: E402
+from labsnap.schema import RunInfo, Snapshot  # noqa: E402
 
 
 def _env() -> dict[str, str]:
@@ -331,6 +336,126 @@ class TestVerifyCommand(CliTestBase):
         payload = json.loads(result.stdout)
         self.assertEqual(payload["run_id"].count("-"), 2)
         self.assertIn("checks", payload)
+
+
+class TestRerun(CliTestBase):
+    def _git(self, *args: str) -> None:
+        result = subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+            cwd=str(self.work), capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def _init_repo(self) -> None:
+        (self.work / ".gitignore").write_text(".labsnap/\nmetrics.json\nflag.txt\n", encoding="utf-8")
+        self._git("init", "-b", "main")
+        self._git("add", ".gitignore")
+        self._git("commit", "-m", "init")
+
+    def _run_id(self, result: subprocess.CompletedProcess) -> str:
+        import re
+        m = re.search(r"run (\d{8}-\d{6}-[0-9a-f]{6})", result.stdout)
+        self.assertIsNotNone(m, result.stdout)
+        return m.group(1)
+
+    def test_rerun_dry_run_does_not_execute(self):
+        self._init_repo()
+        before = set((self.work / ".labsnap").iterdir()) if (self.work / ".labsnap").exists() else set()
+        r = self.cli("run", "--", sys.executable, str(ROOT / "examples" / "toy_experiment.py"), "42")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        before = {p.name for p in (self.work / ".labsnap").iterdir()}
+        d = self.cli("rerun", "latest", "--dry-run")
+        self.assertEqual(d.returncode, 0, d.stdout + d.stderr)
+        self.assertIn("将执行", d.stdout)
+        after = {p.name for p in (self.work / ".labsnap").iterdir()}
+        self.assertEqual(before, after)
+
+    def test_rerun_identical_metrics(self):
+        self._init_repo()
+        r = self.cli("run", "--", sys.executable, str(ROOT / "examples" / "toy_experiment.py"), "42")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        res = self.cli("rerun", "latest")
+        self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+        self.assertIn("全部一致", res.stdout)
+
+    def test_rerun_refuses_when_not_replayable_then_force_runs(self):
+        r = self.cli("run", "--", sys.executable, str(ROOT / "examples" / "toy_experiment.py"), "42")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        refused = self.cli("rerun", "latest")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("拒绝重跑", refused.stderr)
+        forced = self.cli("rerun", "latest", "--force")
+        self.assertEqual(forced.returncode, 0, forced.stdout + forced.stderr)
+        self.assertIn("全部一致", forced.stdout)
+
+    def test_rerun_detects_divergence_and_tolerance(self):
+        self._init_repo()
+        (self.work / "flag.txt").write_text("a", encoding="utf-8")
+        script = (
+            "import json;"
+            "v=0.5 if open('flag.txt').read().strip()=='a' else 0.9;"
+            "json.dump({'val_acc': v}, open('metrics.json','w'))"
+        )
+        r = self.cli("run", "--", sys.executable, "-c", script)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        orig = self._run_id(r)
+
+        (self.work / "flag.txt").write_text("b", encoding="utf-8")
+        # flag.txt 是 untracked → 工作区 dirty → verify 判不可重放；--force 跳过
+        res = self.cli("rerun", orig, "--force")
+        self.assertEqual(res.returncode, 1, res.stdout)
+        self.assertIn("不一致", res.stdout)
+        self.assertIn("val_acc", res.stdout)
+
+        # 容差 0.5：差值 0.4 在容差内
+        tol = self.cli("rerun", orig, "--force", "--tol", "0.5")
+        self.assertEqual(tol.returncode, 0, tol.stdout)
+        self.assertIn("全部一致", tol.stdout)
+
+    def test_rerun_unknown_id(self):
+        r = self.cli("rerun", "20990101")
+        self.assertEqual(r.returncode, 2)
+
+
+class TestPrune(CliTestBase):
+    def _make_snapshot(self, run_id: str, *, status: str, started_at: str) -> None:
+        snap = Snapshot(run=RunInfo(id=run_id, status=status, started_at=started_at, command=["x"]))
+        store.save_snapshot(self.work, ".labsnap", snap)
+
+    def _exists(self, run_id: str) -> bool:
+        return store.run_dir(self.work, ".labsnap", run_id).is_dir()
+
+    def test_dry_run_lists_but_keeps(self):
+        self._make_snapshot("20260101-000000-aaaaaa", status="running",
+                            started_at="2026-01-01T00:00:00Z")
+        r = self.cli("prune")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("dry-run", r.stdout)
+        self.assertIn("20260101-000000-aaaaaa", r.stdout)
+        self.assertTrue(self._exists("20260101-000000-aaaaaa"))
+
+    def test_force_deletes_only_orphans(self):
+        self._make_snapshot("20260101-000000-aaaaaa", status="running",
+                            started_at="2026-01-01T00:00:00Z")
+        self._make_snapshot("20260102-000000-bbbbbb", status="success",
+                            started_at="2026-01-02T00:00:00Z")
+        r = self.cli("prune", "--force")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self._exists("20260101-000000-aaaaaa"))
+        self.assertTrue(self._exists("20260102-000000-bbbbbb"))
+
+    def test_older_than_skips_recent(self):
+        now = store.iso(store.utc_now())
+        self._make_snapshot("20261224-000000-cccccc", status="running", started_at=now)
+        r = self.cli("prune", "--older-than", "60")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("无需清理", r.stdout)
+        self.assertTrue(self._exists("20261224-000000-cccccc"))
+
+    def test_nothing_to_do(self):
+        r = self.cli("prune")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("无需清理", r.stdout)
 
 
 if __name__ == "__main__":

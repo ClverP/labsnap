@@ -4,17 +4,18 @@
 `pip install labsnap` 不拉任何第三方包，安装失败率最低，也少一类
 "半年后依赖升级把我干趴"的维护坑。
 
-v0.1 已实现：init / run / ls / show
-v0.1 未实现（按计划在 W3）：diff / report
+已实现：init / run / ls / show / diff / report / doctor / verify / export / rerun / prune
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -31,7 +32,7 @@ from .collect import (
     scalar_summary,
 )
 from .config import CONFIG_NAME, find_project_root, load_config, write_default_config
-from .diff import DiffResult, diff_snapshots, filter_sections, format_change
+from .diff import DiffResult, diff_mapping, diff_snapshots, filter_sections, format_change
 from .doctor import has_failure, run_checks
 from .export import write_export
 from .report import render_report
@@ -145,35 +146,27 @@ def _execute_with_tee(cmd: Sequence[str], cwd: Path, log_path: Path) -> int:
             raise
 
 
-def cmd_run(args: argparse.Namespace) -> int:
-    cmd = list(args.cmd or [])
-    if cmd and cmd[0] == "--":
-        cmd = cmd[1:]
-    if not cmd:
-        raise LabsnapError(
-            "没有要执行的命令。用法：labsnap run -- python train.py --lr 3e-4"
-        )
-
-    root = find_project_root()
-    cfg = load_config(root)
-    cwd = Path.cwd()
-
-    if not cfg.enabled:
-        print(
-            f"[labsnap] 提示：当前目录及上层没有 {CONFIG_NAME}，使用默认配置（全默认也能跑）。",
-            file=sys.stderr,
-        )
-
+def _run_and_record(
+    root: Path,
+    cfg: Any,
+    cmd: Sequence[str],
+    *,
+    cwd: Path,
+    note: str = "",
+    label: str = "run",
+    capture: bool = True,
+) -> Snapshot:
+    """起子进程、tee 日志、落两阶段快照。`run` 和 `rerun` 共用这一条路径。"""
     # 排他建目录拿 id：并发跑两个实验也不会互相覆盖快照
     run_id = store.allocate_run_id(root, cfg.store_dir)
 
     snap = Snapshot(labsnap_version=__version__)
     snap.run = RunInfo(
         id=run_id,
-        command=cmd,
+        command=list(cmd),
         cwd=redact_path(str(cwd), root) if cfg.redact else str(cwd),
         started_at=store.iso(store.utc_now()),
-        note=args.note or cfg.note,
+        note=note,
     )
     snap.git = collect_git(root)
     snap.env = collect_env(root, cfg)
@@ -185,7 +178,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     directory = store.save_snapshot(root, cfg.store_dir, snap)
     log_path = directory / store.LOG_NAME
 
-    print(f"[labsnap] run {snap.run.id}")
+    print(f"[labsnap] {label} {snap.run.id}")
     print(f"          dir     {directory}")
     if snap.git.is_repo:
         dirty = " (dirty)" if snap.git.dirty else ""
@@ -197,10 +190,10 @@ def cmd_run(args: argparse.Namespace) -> int:
     started = time.perf_counter()
     exit_code = 127
     try:
-        if args.no_capture:
-            exit_code = subprocess.call(list(cmd), cwd=str(cwd))  # noqa: S603
-        else:
+        if capture:
             exit_code = _execute_with_tee(cmd, cwd, log_path)
+        else:
+            exit_code = subprocess.call(list(cmd), cwd=str(cwd))  # noqa: S603
     finally:
         snap.run.duration_s = round(time.perf_counter() - started, 2)
         snap.run.ended_at = store.iso(store.utc_now())
@@ -215,10 +208,161 @@ def cmd_run(args: argparse.Namespace) -> int:
         print(f"          metrics  {scalar_summary(snap.metrics.data, limit=6)}")
     else:
         print(f"          没有读到 {cfg.metrics_path}（脚本没写指标，正常）")
-    if not args.no_capture:
+    if capture:
         print(f"          日志     {log_path}")
 
-    return exit_code
+    return snap
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    cmd = list(args.cmd or [])
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    if not cmd:
+        raise LabsnapError(
+            "没有要执行的命令。用法：labsnap run -- python train.py --lr 3e-4"
+        )
+
+    root = find_project_root()
+    cfg = load_config(root)
+
+    if not cfg.enabled:
+        print(
+            f"[labsnap] 提示：当前目录及上层没有 {CONFIG_NAME}，使用默认配置（全默认也能跑）。",
+            file=sys.stderr,
+        )
+
+    snap = _run_and_record(
+        root, cfg, cmd, cwd=Path.cwd(),
+        note=args.note or cfg.note, capture=not args.no_capture,
+    )
+    return int(snap.run.exit_code or 0)
+
+
+# --------------------------------------------------------------------------- rerun / prune
+
+
+def cmd_rerun(args: argparse.Namespace) -> int:
+    """重跑一条历史快照的命令，并比对指标是否一致。
+
+    先过 verify：不可重放的记录直接重跑，得到的数字与原记录不可比 —— 默认拒绝。
+    """
+    root = find_project_root()
+    cfg = load_config(root)
+    orig_id = store.resolve_run_id(root, cfg.store_dir, args.run_id)
+    orig = store.load_snapshot(root, cfg.store_dir, orig_id)
+
+    report = verify_snapshot(orig, root)
+    print(f"[labsnap] rerun {orig_id} —— 先做可重放性检查")
+    for check in report.checks:
+        print(f"  [{check.level}]  {check.name}  {check.detail}")
+    print(f"结论：{report.verdict}\n")
+
+    if report.has_failure and not args.force:
+        print("有 fail 项，拒绝重跑：重跑结果与原记录不可比。确认仍要跑加 --force。",
+              file=sys.stderr)
+        return 1
+
+    cwd = root if orig.run.cwd in ("$PROJECT", str(root)) else Path(orig.run.cwd)
+    if not cwd.is_dir():
+        raise LabsnapError(f"原工作目录不存在：{orig.run.cwd}，无法在等价位置重跑")
+
+    if args.dry_run:
+        print(f"[dry-run] 将执行：{' '.join(orig.run.command)}")
+        print(f"          cwd：{cwd}")
+        print("          不加 --dry-run 才真正重跑。")
+        return 0
+
+    note = f"rerun {orig_id}" + (f"；{args.note}" if args.note else "")
+    new = _run_and_record(root, cfg, orig.run.command, cwd=cwd, note=note, label="rerun")
+
+    print("\n指标对比（原记录 vs 重跑）：")
+    if not orig.metrics.data and not new.metrics.data:
+        print("  两边都没有指标，无法比对（脚本不写 metrics.json 时属正常）。")
+        return int(new.run.exit_code or 0)
+
+    changes, same = diff_mapping(orig.metrics.data, new.metrics.data)
+    tol = float(args.tol)
+    if tol > 0:
+        diverged = [
+            c for c in changes
+            if not (c.numeric and c.delta is not None and abs(c.delta) <= tol)
+        ]
+    else:
+        diverged = changes
+    consistent = same + (len(changes) - len(diverged))
+
+    for change in diverged:
+        print(f"  [不一致] {change.key}  {format_change(change)}")
+    if not diverged:
+        print(f"  全部一致（{consistent} 项）—— 重跑结果与原记录吻合。")
+    else:
+        if consistent:
+            print(f"  另有 {consistent} 项一致")
+        print(f"\n结论：{len(diverged)} 项不一致（容差 tol={args.tol:g}）。")
+
+    if new.run.exit_code:
+        return int(new.run.exit_code)
+    return 1 if diverged else 0
+
+
+def _parse_started(started_at: str):
+    try:
+        return datetime.strptime(started_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    """列出/清理停在 running 的孤儿快照。默认 dry-run；--force 才真删。"""
+    root = find_project_root()
+    cfg = load_config(root)
+    now = store.utc_now()
+
+    orphans: list[tuple[str, float]] = []
+    for run_id in store.list_run_ids(root, cfg.store_dir):
+        try:
+            snap = store.load_snapshot(root, cfg.store_dir, run_id)
+        except Exception:  # 坏快照交给 ls 报，prune 不碰
+            continue
+        if snap.run.status != "running":
+            continue
+        started = _parse_started(snap.run.started_at)
+        age_min = (now - started).total_seconds() / 60 if started else float("inf")
+        if age_min >= args.older_than:
+            orphans.append((run_id, age_min))
+
+    if not orphans:
+        print(f"没有超过 {args.older_than:g} 分钟仍停在 running 的快照，无需清理。")
+        return 0
+
+    print(f"停在 running 且超过 {args.older_than:g} 分钟的快照（{len(orphans)} 个）：")
+    for run_id, age in orphans:
+        age_text = "开始时间未知" if age == float("inf") else f"已 {age:.0f} 分钟"
+        print(f"  {run_id}  （{age_text}）")
+
+    if not args.force:
+        print("\ndry-run：没有删除任何东西。确认这些实验都不再需要后加 --force。")
+        return 0
+
+    runs_root = store.runs_root(root, cfg.store_dir).resolve()
+    removed = 0
+    for run_id, _ in orphans:
+        target = store.run_dir(root, cfg.store_dir, run_id)
+        # 守卫：只能删 .labsnap 下直接一层的 run 目录，别的一律不碰
+        try:
+            target.parent.resolve().relative_to(runs_root)
+            ok = target.parent.resolve() == runs_root
+        except ValueError:
+            ok = False
+        if not ok:
+            print(f"  跳过（不在快照根下）：{target}")
+            continue
+        shutil.rmtree(target)
+        removed += 1
+        print(f"  已删除 {run_id}")
+    print(f"\n共删除 {removed} 个 running 孤儿快照。")
+    return 0
 
 
 # --------------------------------------------------------------------------- ls
@@ -651,6 +795,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_report.add_argument("b", nargs="?", help="快照 B（给了就出对比报告）")
     p_report.add_argument("-o", "--output", default="report.html", help="输出文件（默认 report.html）")
     p_report.set_defaults(handler=cmd_report)
+
+    p_rerun = sub.add_parser(
+        "rerun",
+        help="重跑某次快照的命令，并比对指标是否一致",
+        description="先做可重放性检查（verify），有 fail 项默认拒绝；重跑会生成一条新快照。",
+    )
+    p_rerun.add_argument("run_id", nargs="?", default="latest", help="默认 latest")
+    p_rerun.add_argument("--force", action="store_true", help="verify 有 fail 项也照样重跑")
+    p_rerun.add_argument("--dry-run", action="store_true", help="只打印将执行的命令，不真跑")
+    p_rerun.add_argument("--tol", type=float, default=0.0, help="数值指标允许的绝对误差（默认 0=完全一致）")
+    p_rerun.add_argument("--note", default="", help="给重跑生成的快照加备注")
+    p_rerun.set_defaults(handler=cmd_rerun)
+
+    p_prune = sub.add_parser(
+        "prune",
+        help="列出/删除停在 running 的孤儿快照（默认 dry-run，--force 才删）",
+        description="只动 .labsnap 下直接一层的 run 目录；默认不删除任何东西。",
+    )
+    p_prune.add_argument("--force", action="store_true", help="真正删除（默认只列出）")
+    p_prune.add_argument("--older-than", type=float, default=60.0,
+                         help="只处理开始时间超过 N 分钟的 running 快照（默认 60）")
+    p_prune.set_defaults(handler=cmd_prune)
 
     return parser
 
