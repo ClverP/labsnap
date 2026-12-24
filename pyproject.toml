@@ -31,7 +31,7 @@ dev = ["pytest>=8", "build"]
 labsnap = "labsnap.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/labsnap/labsnap"
+Homepage = "https://github.com/ClverP/labsnap"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/labsnap"]

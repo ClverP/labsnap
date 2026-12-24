@@ -1,5 +1,10 @@
 # labsnap
 
+[![ci](https://github.com/ClverP/labsnap/actions/workflows/ci.yml/badge.svg)](https://github.com/ClverP/labsnap/actions/workflows/ci.yml)
+![python](https://img.shields.io/badge/python-3.11%2B-blue)
+![deps](https://img.shields.io/badge/dependencies-zero-brightgreen)
+![license](https://img.shields.io/badge/license-MIT-green)
+
 **一条命令，把一次实验的完整上下文冻结成可 diff、可复现的快照。**
 零服务端、零运行时依赖、快照是纯 JSON —— 可以跟着代码一起进 git。
 
@@ -67,7 +72,7 @@ python -m labsnap verify latest
 装成命令后就是 `labsnap run -- ...`。当前版本可直接从源码跑，不需要 `pip install`：
 
 ```bash
-git clone <你的仓库地址> && cd labsnap
+git clone https://github.com/ClverP/labsnap && cd labsnap
 PYTHONPATH=src python -m labsnap --help
 ```
 
