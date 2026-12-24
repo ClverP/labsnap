@@ -25,6 +25,18 @@ jobs:
           python-version: ${{ matrix.python }}
 
       - name: Run tests (zero runtime dependencies)
+        shell: bash
         env:
           PYTHONPATH: src
-        run: python -m unittest discover -s tests -v
+        run: |
+          set +e
+          python -m unittest discover -s tests -v > test.log 2>&1
+          rc=$?
+          tail -n 80 test.log
+          if [ "$rc" -ne 0 ]; then
+            # 失败时把末尾输出打成 annotation：annotation 接口匿名可读，
+            # 不登录也能看到失败详情（job 日志下载接口需要登录）
+            msg=$(tail -n 30 test.log | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')
+            echo "::error title=unit tests failed (exit $rc)::$msg"
+          fi
+          exit "$rc"
