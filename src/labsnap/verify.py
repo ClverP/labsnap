@@ -153,10 +153,15 @@ def _check_environment(snap: Snapshot, root: Path) -> list[Check]:
 
     recorded_gpus = [g.get("name") for g in snap.hardware.gpus]
     current_gpus = [g.get("name") for g in collect_hardware().gpus]
-    if not recorded_gpus:
-        checks.append(Check("warn", "GPU", "记录时没有检测到 GPU", "重放若依赖 GPU，确认当前环境"))
-    elif recorded_gpus == current_gpus:
-        checks.append(Check("ok", "GPU", ", ".join(recorded_gpus)))
+    # "记录时没 GPU" 不等于"不一致"：如果当前也没 GPU，两边一致就该判 ok。
+    # （这个分支在有 3060 的本地永远走不到，是 CI 的无 GPU runner 首次触发的 —— design-notes 第 18 条）
+    if recorded_gpus == current_gpus:
+        checks.append(Check("ok", "GPU", ", ".join(recorded_gpus) or "无 GPU（记录与当前一致）"))
+    elif not recorded_gpus:
+        checks.append(
+            Check("warn", "GPU", f"记录时没有 GPU / 当前 {', '.join(current_gpus)}",
+                  "设备不同，耗时与数值可能不同")
+        )
     else:
         checks.append(
             Check("warn", "GPU", f"记录 {', '.join(recorded_gpus)} / 当前 {', '.join(current_gpus) or '无'}",

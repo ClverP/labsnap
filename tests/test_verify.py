@@ -121,6 +121,28 @@ class TestVerify(VerifyTestBase):
         snap.run.status = "running"
         self.assertTrue(verify_snapshot(snap, self.root).has_failure)
 
+    def test_no_gpu_both_sides_is_ok(self):
+        """记录时无 GPU、当前也无 GPU → 一致，不算偏差。CI 无卡 runner 上才会走到的分支。"""
+        from unittest import mock
+
+        snap, _ = self.make_clean_snapshot()
+        snap.hardware.gpus = []
+        with mock.patch("labsnap.verify.collect_hardware", return_value=HardwareInfo(gpus=[])):
+            report = verify_snapshot(snap, self.root)
+        self.assertEqual(report.verdict, "可重放")
+        self.assertTrue(any(c.name == "GPU" and c.level == "ok" for c in report.checks))
+
+    def test_no_gpu_recorded_but_current_has_one_is_warning(self):
+        from unittest import mock
+
+        snap, _ = self.make_clean_snapshot()
+        snap.hardware.gpus = []
+        with mock.patch("labsnap.verify.collect_hardware",
+                        return_value=HardwareInfo(gpus=[{"name": "Fake GPU"}])):
+            report = verify_snapshot(snap, self.root)
+        self.assertFalse(report.has_failure)
+        self.assertTrue(any(c.name == "GPU" and c.level == "warn" for c in report.checks))
+
 
 if __name__ == "__main__":
     unittest.main()
