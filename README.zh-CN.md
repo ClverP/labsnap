@@ -3,6 +3,7 @@
 **中文** | [English](README.md)
 
 [![ci](https://github.com/ClverP/labsnap/actions/workflows/ci.yml/badge.svg)](https://github.com/ClverP/labsnap/actions/workflows/ci.yml)
+[![pypi](https://img.shields.io/pypi/v/labsnap)](https://pypi.org/project/labsnap/)
 ![python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![deps](https://img.shields.io/badge/dependencies-zero-brightgreen)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -86,7 +87,13 @@ python -m labsnap agg --last 3
 python -m labsnap agg --last 3 --md
 ```
 
-安装：`pip install labsnap`（发布到 PyPI 后可用）；现在也可直接从源码跑：
+安装：
+
+```bash
+pip install labsnap
+```
+
+零运行时依赖，不会拉任何别的包。也可以从源码跑：
 
 ```bash
 git clone https://github.com/ClverP/labsnap && cd labsnap

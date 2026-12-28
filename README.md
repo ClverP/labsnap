@@ -3,7 +3,8 @@
 **English** | [中文](README.zh-CN.md)
 
 [![ci](https://github.com/ClverP/labsnap/actions/workflows/ci.yml/badge.svg)](https://github.com/ClverP/labsnap/actions/workflows/ci.yml)
-![python](https://img.shields.io/badge/python-3.11%2B-blue)
+[![pypi](https://img.shields.io/pypi/v/labsnap)](https://pypi.org/project/labsnap/)
+[![python](https://img.shields.io/badge/python-3.11%2B-blue)](https://pypi.org/project/labsnap/)
 ![deps](https://img.shields.io/badge/dependencies-zero-brightgreen)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
@@ -97,10 +98,12 @@ labsnap agg --last 3 --md
 ### Install
 
 ```bash
-pip install labsnap        # once published to PyPI (release pipeline: trusted publishing)
+pip install labsnap
 ```
 
-Install from source today:
+Zero runtime dependencies — nothing else gets installed.
+
+Or from source:
 
 ```bash
 git clone https://github.com/ClverP/labsnap && cd labsnap
