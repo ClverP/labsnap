@@ -1,123 +1,150 @@
 # labsnap
 
+**English** | [中文](README.zh-CN.md)
+
 [![ci](https://github.com/ClverP/labsnap/actions/workflows/ci.yml/badge.svg)](https://github.com/ClverP/labsnap/actions/workflows/ci.yml)
 ![python](https://img.shields.io/badge/python-3.11%2B-blue)
 ![deps](https://img.shields.io/badge/dependencies-zero-brightgreen)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-**一条命令，把一次实验的完整上下文冻结成可 diff、可复现的快照。**
-零服务端、零运行时依赖、快照是纯 JSON —— 可以跟着代码一起进 git。
+**One command to freeze a run's full context into a diffable, reproducible snapshot.**
+No server, no runtime dependencies, snapshots are plain JSON — they can live next to your code in git.
 
-> 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
+> Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-状态：**v0.5.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune`。
+Status: **v0.6.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg`.
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 20 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 20 entries: what changed, why, and what was given up). Worth more than this README.
 
----
-
-## 它解决什么
-
-你上周跑出 `val_acc=0.82`，这周想复现，但你不知道：
-- 是哪个 commit 跑的？
-- 工作区当时有没有未提交的改动？
-- 学习率、种子、数据增强到底是多少？
-- 显卡和 torch 是哪一版？
-- 那个数到底是单次结果，还是 3 个种子的平均？
-
-**这些信息在跑完那一刻最容易拿到，事后一定补不全。** labsnap 就在跑完那一刻把它们抓下来。
-
-## 它不是什么
-
-- ❌ 不是实验追踪平台（没有服务端、没有 Web 面板、没有团队协作）
-- ❌ 不管你的超参搜索和调度
-- ❌ 不接管训练循环（只包装命令，不改你一行代码）
-- ❌ 不存模型权重（那是 dvc 的事）
-
-**什么时候你不该用它**：多人协作、需要云端面板、需要跨机器对比时 —— 去用 mlflow / wandb。它们是成熟方案，labsnap 不试图取代。
+![labsnap diff report](docs/screenshot-report.png)
 
 ---
 
-## 30 秒上手
+## What problem it solves
+
+Last week you got `val_acc=0.82`. This week you try to reproduce it, and you don't know:
+
+- which commit was running?
+- was the working tree dirty at that moment?
+- what were the learning rate, seed, augmentation, exactly?
+- which GPU / torch version?
+- is that number a single run, or the mean of 3 seeds?
+
+**This information is cheap to capture at the moment a run finishes, and impossible to reconstruct later.** labsnap grabs it at that moment.
+
+## What it is not
+
+- ❌ Not an experiment-tracking platform (no server, no web dashboard, no team features)
+- ❌ Does not do hyperparameter search or scheduling
+- ❌ Does not take over your training loop (it wraps the command; zero changes to your code)
+- ❌ Does not store model weights (that's dvc's job)
+
+**When not to use it**: multi-person collaboration, cloud dashboards, cross-machine comparison — use mlflow / wandb. They are mature; labsnap does not try to replace them.
+
+| | mlflow / wandb | dvc | labsnap |
+|---|---|---|---|
+| Server / account / network | needs | no | **no** |
+| Where the record lives | its database | repo + remote | **plain JSON in `.labsnap/`, git-friendly** |
+| Reproducibility check | not built-in | data/model focused | **`verify` + `rerun` + metric diff** |
+| Setup cost | pip + config + UI | pip + remote | **one command** |
+
+---
+
+## Quickstart
 
 ```bash
-# 1. 在项目根生成配置（可跳过，不生成也能跑）
-python -m labsnap init
+# 1. create a config in the project root (optional; defaults work without it)
+labsnap init
 
-# 2. 用它包装你的训练命令（原来怎么写就怎么写，前面加 labsnap run --）
-python -m labsnap run -- python examples/toy_experiment.py 42
+# 2. wrap your training command (write it as usual; just prefix with `labsnap run --`)
+labsnap run -- python examples/toy_experiment.py 42
 
-# 3. 看
-python -m labsnap ls
-python -m labsnap show latest
+# 3. look
+labsnap ls
+labsnap show latest
 
-# 4. 对比（不写参数就是最近两次）
-python -m labsnap diff
-python -m labsnap diff latest 20261214-113018-abb856
+# 4. compare (no arguments = last two runs)
+labsnap diff
+labsnap diff latest 20261214-113018-abb856
 
-# 5. 出报告（单文件 HTML，断网可看）
-python -m labsnap report -o report.html                    # 最近一次
-python -m labsnap report latest 20261214-113018-abb856 -o cmp.html   # 两次对比
+# 5. report (single-file HTML, works offline)
+labsnap report -o report.html                              # latest run
+labsnap report latest 20261214-113018-abb856 -o cmp.html   # comparison
 
-# 6. 自检（忽略规则 / 脱敏 / 敏感变量 / 中断残留 / commit 锚点）
-python -m labsnap doctor
+# 6. self-check (ignore rules / redaction / sensitive vars / orphans / commit anchors)
+labsnap doctor
 
-# 7. 导出一份脱敏快照，发给导师或贴 issue
-python -m labsnap export latest -o share.json
+# 7. export a redacted snapshot to share with your advisor or paste into an issue
+labsnap export latest -o share.json
 
-# 8. 只读检查：这条快照现在还能不能忠实重放
-python -m labsnap verify latest
+# 8. read-only check: can this snapshot still be replayed faithfully?
+labsnap verify latest
 
-# 9. 重跑并比对指标（先过 verify；有 fail 项默认拒绝，--force 才硬跑）
-python -m labsnap rerun latest
-python -m labsnap rerun latest --dry-run
-python -m labsnap rerun latest --tol 1e-6
+# 9. actually re-run and compare metrics (verify first; refuses on fail, --force to override)
+labsnap rerun latest
+labsnap rerun latest --dry-run
+labsnap rerun latest --tol 1e-6
 
-# 10. 清理停在 running 的中断残留（默认只列出，--force 才删）
-python -m labsnap prune
-python -m labsnap prune --force
+# 10. clean up orphaned `running` snapshots (dry-run by default, --force to delete)
+labsnap prune
+labsnap prune --force
+
+# 11. seed aggregation: mean ± std table (--md / --csv ready for papers)
+labsnap agg --last 3
+labsnap agg --last 3 --md
 ```
 
-装成命令后就是 `labsnap run -- ...`。当前版本可直接从源码跑，不需要 `pip install`：
+### Install
+
+```bash
+pip install labsnap        # once published to PyPI (release pipeline: trusted publishing)
+```
+
+Install from source today:
 
 ```bash
 git clone https://github.com/ClverP/labsnap && cd labsnap
 PYTHONPATH=src python -m labsnap --help
 ```
 
-### 指标约定
+### Metrics convention
 
-训练脚本结束前，把最终指标写进**执行目录**下的 `metrics.json`：
+Before exiting, your training script writes its final metrics to `metrics.json` in the **working directory**:
 
 ```json
-{"val_acc": 0.9143, "final_loss": 0.6493, "epochs": 20, "lr": 0.0003, "seed": 42}
+{"val_acc": 0.9143, "final_loss": 0.6493, "epochs": 20, "lr": 0.0003}
 ```
 
-脚本没写这个文件也完全正常 —— labsnap 只是不记指标，不会报错。
+A missing `metrics.json` is fine — labsnap simply records no metrics and never errors.
 
-**只放"跑完才知道的测量结果"。** `seed` / 学习率 / 模型名属于**输入**，它们应该在命令行、`labsnap.toml` 或 git diff 里。把 `seed` 塞进 metrics.json，`diff` 会给你输出 `seed 123 变 2026 (+1547%)` 这种噪声（见 design-notes 第 12 条）。
+**Only put measurements you learned after the run in there.** `seed` / learning rate / model name are *inputs*: they belong in the command line, `labsnap.toml` or a git diff. If you put `seed` into `metrics.json`, `diff` will print noise like `seed 123 → 2026 (+1547%)` (design-notes #12).
 
 ---
 
-## 真实输出（v0.1.0，本机 RTX 3060 12G）
+## Real output (v0.6.0, RTX 3060 12 GB)
+
+![labsnap terminal](docs/screenshot-terminal.png)
 
 ```
 $ labsnap ls
 ID                      STARTED         DUR   EXIT  STATUS   METRICS
-20261214-113018-abb856  12-14 19:30:18  0.7s  0     success  val_acc=0.9143, final_loss=0.6493, epochs=20
-20261214-113004-136646  12-14 19:30:04  0.7s  0     success  val_acc=0.9092, final_loss=0.6461, epochs=20
+20261228-032342-045e40  12-28 11:23:42  0.7s  0     success  val_acc=0.9143, final_loss=0.6493, epochs=20
+20261228-032341-17d2af  12-28 11:23:41  0.7s  0     success  val_acc=0.9092, final_loss=0.6461, epochs=20
 ```
 
 ```
 $ labsnap show latest
-run      20261214-113018-abb856
+run      20261228-032341-17d2af
 status   success   exit=0   duration=0.7s
-started  12-14 19:30:18 (local)
-command  python examples/toy_experiment.py 7
+started  12-28 11:23:41 (local)
+command  python examples/toy_experiment.py 42
 cwd      $PROJECT
 
 代码
-  repo  不是 git 仓库（建议 git init，否则代码版本无法追溯）
+  commit     8f6d931
+  branch     main
+  dirty      no
+  changed    0 个文件（未跟踪 0）
 
 环境
   python    3.13.14
@@ -135,14 +162,16 @@ cwd      $PROJECT
   sha256  71d7e2758ca44563
 
 指标
-  val_acc  0.9143
-  final_loss  0.6493
+  val_acc  0.9092
+  final_loss  0.6461
   epochs  20
   lr  0.0003
-  seed  7
+  seed  42
 ```
 
-每次 run 落一个目录：`.labsnap/<run_id>/`，里面是 `snapshot.json`（结构化上下文）和 `stdout.log`（完整输出）。
+(CLI messages are currently in Chinese; see Known limitations.)
+
+Each run creates one directory: `.labsnap/<run_id>/` containing `snapshot.json` (structured context) and `stdout.log` (full output).
 
 ### `labsnap diff`
 
@@ -169,7 +198,9 @@ B  20261214-113105-611700
 共 8 处差异，18 项相同
 ```
 
-**注意最后那行 `[!]`** —— 这正是我重写 git 历史（改 noreply 邮箱）之后的真实后果：commit hash 变了，旧快照的追踪锚点失效。labsnap 会主动告警，而不是假装一切正常。详见 [design-notes 第 3 条](docs/design-notes.md)。
+**Note that last `[!]` line** — it is the real consequence of rewriting git history (switching to a noreply email): the commit hash changed, so the old snapshot's anchor is stale. labsnap warns instead of pretending everything is fine. See [design-notes #3](docs/design-notes.md).
+
+`--only` narrows the comparison to specific sections (Chinese names or aliases `exec/code/config/metrics/env/hardware`); `--json` emits machine-readable output.
 
 ### `labsnap verify`
 
@@ -186,78 +217,94 @@ $ labsnap verify latest
 
 结论：不可重放
 ```
-`fail` = 无法忠实还原（任何一条即不可重放，退出码 1）；`warn` = 能重放但有偏差（版本不同、GPU 不同）；`ok` = 一致。
-**判据不是"commit 还在"**：工作区当时是脏的也算不可重放 —— 未提交的代码改动找不回来。详见 [design-notes 第 16 条](docs/design-notes.md)。
+
+`fail` = cannot be faithfully restored (any `fail` ⇒ not replayable, exit code 1); `warn` = replayable with drift (different Python/packages/GPU, or the original run failed); `ok` = consistent.
+**The criterion is not "the commit exists"**: a dirty working tree at record time is also non-replayable — uncommitted code changes cannot be recovered. See [design-notes #16](docs/design-notes.md).
+
+### `labsnap agg`
+
+```
+$ labsnap agg --last 2 --md
+| metric | n | mean | std | min | max |
+|---|---:|---:|---:|---:|---:|
+| val_acc | 2 | 0.91175 | 0.00360624 | 0.9092 | 0.9143 |
+| final_loss | 2 | 0.6477 | 0.00226274 | 0.6461 | 0.6493 |
+```
+
+Sample standard deviation (n−1); `std` prints `-` when n<2 (never `0`); each metric uses the actual n of runs that reported it. **It only counts — it does not judge whether the result is "stable"**; that is your call as the experimenter.
 
 ---
 
-## 快照里到底记了什么
+## What's inside a snapshot
 
-| 类别 | 内容 |
+| Category | Contents |
 |---|---|
-| 代码 | commit、分支、是否 dirty、改动文件数、`git diff --stat`、diff 内容哈希 |
-| 环境 | Python 版本、平台、关注包的版本、白名单环境变量 |
-| 硬件 | CPU 型号/核数、内存、GPU 型号/显存/驱动（读 `nvidia-smi`）|
-| 配置 | `labsnap.toml` 的内容与 sha256 |
-| 执行 | 完整命令行、工作目录、起止时间、耗时、退出码、状态 |
-| 指标 | `metrics.json` 内容 |
-| 日志 | 子进程 stdout+stderr 全量 |
+| Code | commit, branch, dirty flag, changed-file count, `git diff --stat`, hash of the diff |
+| Environment | Python version, platform, watched package versions, allow-listed env vars |
+| Hardware | CPU model/cores, RAM, GPU model/memory/driver (from `nvidia-smi`) |
+| Config | contents and sha256 of `labsnap.toml` |
+| Execution | full command line, cwd, start/end time, duration, exit code, status |
+| Metrics | contents of `metrics.json` |
+| Log | full subprocess stdout+stderr |
 
-### 隐私
+### Privacy
 
-默认开启脱敏（`[store] redact = true`）：主机名、用户名、家目录路径会被替换成 `<host>` / `<user>` / `~` / `$PROJECT`。
-采集的环境变量走**白名单**，只记那几个，不会把你的 token 写进快照。
-`.labsnap/` 默认被 `.gitignore` 排除 —— 快照留在本地，不进公开仓库。
-
----
-
-## 几个刻意的设计取舍
-
-这些是 review 时最容易被问的点，写在前面：
-
-1. **零运行时依赖。** CLI 用标准库 `argparse`，不用 typer/click。多一个依赖就多一类"半年后升级把我干趴"的风险，而工具类项目的首要指标是"装了就能用"。
-2. **原子写。** 快照先写临时文件、`fsync`、再 `os.replace`。半个 JSON 永远不会出现在磁盘上，`ls` 不会读到坏文件。
-3. **两阶段写入。** 开跑前先落一份 `status=running` 的快照，跑完再补 `final`。进程被 kill 时磁盘上仍留着"我跑过什么"，代价是可能留下 `running*` 孤儿（`ls` 里带星号标出）。
-4. **run id 用排他建目录分配。** 光靠随机数不够：并发时两边可能抽到同一个 id。用 `mkdir(exist_ok=False)` 做最终裁决，谁先建出目录谁赢。
-5. **时间戳存 UTC，展示转本地。** 存本地时间会在换时区/夏令时后产生错序，存 UTC 是唯一稳的选择；run id 里的时间也是 UTC。
-6. **schema 带版本号，读宽容写严格。** 读取时忽略未来版本多出来的字段并告警，写入时永远写当前版本。
+Redaction is on by default (`[store] redact = true`): hostname, username and home-directory paths become `<host>` / `<user>` / `~` / `$PROJECT`.
+Env vars are captured through an **allow-list** — your tokens never reach a snapshot.
+`.labsnap/` is `.gitignore`d by default — snapshots stay local and never enter a public repo.
+`labsnap export` forces redaction regardless of config, drops logs, and keeps only the interpreter's file name.
 
 ---
 
-## 开发
+## Deliberate design trade-offs
+
+The points most likely to be asked in a code review, stated up front:
+
+1. **Zero runtime dependencies.** The CLI uses stdlib `argparse`, not typer/click. Every dependency is another thing that can break you six months later; for a tool, "installs and works" is the first metric.
+2. **Atomic writes.** Snapshots are written to a temp file, `fsync`ed, then `os.replace`d. A half-written JSON never appears on disk.
+3. **Two-phase writes.** A `status=running` snapshot is saved before the run; a final one replaces it afterwards. A killed process still leaves evidence of what was run — at the cost of possible `running*` orphans (marked in `ls`, cleaned by `prune`).
+4. **Run ids are allocated by exclusive mkdir.** Randomness alone is not enough under concurrency; `mkdir(exist_ok=False)` is the final arbiter of who gets an id.
+5. **UTC on disk, local in display.** Local timestamps reorder ambiguously across time zones/DST; UTC is the only safe on-disk choice (run ids are UTC too).
+6. **Versioned schema: tolerant reads, strict writes.** Unknown fields from future versions are ignored with a warning; writes always use the current version.
+7. **`verify` is stricter than "commit exists".** A dirty working tree at record time is a `fail`: uncommitted code cannot be reproduced.
+
+---
+
+## Development
 
 ```bash
-# 测试（标准库 unittest，不用先装 pytest）
+# tests (stdlib unittest; pytest not required)
 PYTHONPATH=src python -m unittest discover -s tests -v
 
-# 装了 pytest 也能跑
+# or with pytest if you have it
 PYTHONPATH=src python -m pytest -q
 ```
 
-当前：**108 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13）。
+Currently **122 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13).
 
-## 路线图
+## Roadmap
 
-- **v0.1（已完成）** `init` / `run` / `ls` / `show`，采集 + 原子存储 + 前缀解析
-- **v0.2（已完成）** `diff`（六节对比，支持 `--json` 与 `--only`）、`report`（单文件 HTML，单次或两次对比）、commit 失效检测
-- **v0.3（已完成）** `doctor`（8 项自检）、`export`（强制脱敏的分享快照，不含日志）
-- **v0.4（已完成）** `verify`：只读检查一条快照现在还能不能忠实重放，按 fail / warn / ok 三层给结论
-- **v0.5（已完成）** `rerun`：先过 `verify` 再重跑，逐项比对指标（`--tol` 容差、`--dry-run`、`--force`）；`prune`：清理停在 `running` 的孤儿快照（默认 dry-run，`--force` 才删）
-- **v0.6（待定）**
-  - 集成层：HF Trainer / Lightning / LeRobot —— 需装 torch/transformers 才能实测
-  - 多种子方差汇总，直接输出论文可用表格
-  - TensorBoard `events.out.tfevents` 纯标准库读取
+- **v0.1 (done)** `init` / `run` / `ls` / `show`, capture + atomic store + prefix resolution
+- **v0.2 (done)** `diff` (six-section comparison, `--json`, `--only`), `report` (single-file HTML, single or two-run comparison), stale-commit detection
+- **v0.3 (done)** `doctor` (8 self-checks), `export` (forced-redaction shareable snapshot, no logs)
+- **v0.4 (done)** `verify`: read-only replayability check with fail / warn / ok tiers
+- **v0.5 (done)** `rerun` (verify → re-run → per-metric diff, `--tol`, `--dry-run`, `--force`); `prune` (orphaned `running` snapshots, dry-run by default)
+- **v0.6 (done)** `agg`: seed aggregation as mean ± std, `--md` / `--csv`
+- **v0.7 (planned)**
+  - integrations: HF Trainer / Lightning / LeRobot (needs torch/transformers to test properly)
+  - pure-stdlib reader for TensorBoard `events.out.tfevents`
 
-## 已知限制
+## Known limitations
 
-- 只读 `metrics.json`，不支持 TensorBoard / W&B 的事件文件
-- 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测（但 CI 在 ubuntu 上跑通了测试）
-- 中断（Ctrl+C）时会留下 `status=running` 的快照；`prune` 只能按"开始时间超过 N 分钟"判断，**不能确认进程是否还活着**（没有记 pid）
-- 不是 git 仓库时（或没有 commit 时），`verify` 会判不可重放 —— 这是真的不可追溯，不是误报
-- 快照记录的 commit 如果因为重写历史而失效，`show` / `verify` 会告警，但无法自动修复锚点
-- `rerun` 的比对是逐指标数值比对（默认要求完全一致，可给 `--tol`），不做统计检验；且 `rerun` 会生成一条新快照，不会覆盖原记录
-- `export` 只导结构化上下文，日志需要自己决定是否另发
-- `verify` 只做静态检查，不验证"重跑出来的数值是否与记录一致"（那是 `rerun` 的事）
+- Only reads `metrics.json`; no TensorBoard / W&B event files (yet)
+- Tested on Windows 11 + Git Bash only; Linux not exercised locally (CI runs the test suite on ubuntu)
+- A Ctrl+C leaves a `status=running` snapshot; `prune` can only judge by "started more than N minutes ago" — it does **not** know whether a process is still alive (no pid recorded)
+- `verify` rejects non-git snapshots or snapshots without a commit — that is genuinely untraceable, not a false alarm
+- If a recorded commit was rewritten away, `show` / `verify` warn but cannot repair the anchor
+- `rerun` compares metric values exactly by default (`--tol` to relax); no statistical test; it always creates a new snapshot, never overwrites the original
+- `agg` computes mean/std/min/max only; no significance testing
+- `export` covers the structured context only; logs are up to you
+- CLI messages are currently Chinese-only (i18n is on the list)
 
 ## License
 
