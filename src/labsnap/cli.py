@@ -31,6 +31,7 @@ from .collect import (
     redact_path,
     scalar_summary,
 )
+from .agg import aggregate, to_csv, to_markdown, to_text
 from .config import CONFIG_NAME, find_project_root, load_config, write_default_config
 from .diff import DiffResult, diff_mapping, diff_snapshots, filter_sections, format_change
 from .doctor import has_failure, run_checks
@@ -688,6 +689,49 @@ def vars_list(checks: Sequence[Any]) -> list[dict[str, Any]]:
     return [{"level": c.level, "name": c.name, "detail": c.detail, "hint": c.hint} for c in checks]
 
 
+# --------------------------------------------------------------------------- agg
+
+
+def cmd_agg(args: argparse.Namespace) -> int:
+    root = find_project_root()
+    cfg = load_config(root)
+
+    if args.runs and args.last:
+        raise LabsnapError("快照 id 和 --last 只能给一种")
+    if args.last and args.last < 1:
+        raise LabsnapError("--last 至少为 1")
+    if args.md and args.csv:
+        raise LabsnapError("--md 和 --csv 只能给一种")
+
+    ids = list(args.runs or [])
+    if args.last:
+        ids = store.list_run_ids(root, cfg.store_dir)[: args.last]
+    if not ids:
+        raise LabsnapError(
+            "要聚合哪些快照？给出 id，或用 --last N 取最近 N 个。例：labsnap agg --last 3"
+        )
+
+    resolved = [store.resolve_run_id(root, cfg.store_dir, ref) for ref in ids]
+    snaps = [store.load_snapshot(root, cfg.store_dir, run_id) for run_id in resolved]
+
+    not_success = [s.run.id for s in snaps if s.run.status != "success"]
+    if not_success:
+        print(
+            f"[labsnap] 注意：{len(not_success)} 个快照状态不是 success（{', '.join(not_success[:2])}…），"
+            "它们的指标也被算进去了",
+            file=sys.stderr,
+        )
+
+    rows = aggregate(snaps)
+    if args.md:
+        print(to_markdown(rows))
+    elif args.csv:
+        print(to_csv(rows))
+    else:
+        print(to_text(rows, resolved))
+    return 0
+
+
 # --------------------------------------------------------------------------- doctor
 
 
@@ -817,6 +861,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--older-than", type=float, default=60.0,
                          help="只处理开始时间超过 N 分钟的 running 快照（默认 60）")
     p_prune.set_defaults(handler=cmd_prune)
+
+    p_agg = sub.add_parser(
+        "agg",
+        help="把多个快照的指标聚合为 mean ± std 表（--md / --csv）",
+        description="不写 id 时需用 --last N。std 为样本标准差（n-1）；n<2 时显示 '-'；每个指标用实际出现的 n。",
+    )
+    p_agg.add_argument("runs", nargs="*", help="快照 id（完整 id / 唯一前缀 / latest）")
+    p_agg.add_argument("--last", type=int, default=0, help="取最近 N 个快照")
+    p_agg.add_argument("--md", action="store_true", help="输出 Markdown 表")
+    p_agg.add_argument("--csv", action="store_true", help="输出 CSV")
+    p_agg.set_defaults(handler=cmd_agg)
 
     return parser
 

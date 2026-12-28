@@ -458,5 +458,45 @@ class TestPrune(CliTestBase):
         self.assertIn("无需清理", r.stdout)
 
 
+class TestAgg(CliTestBase):
+    TOY = str(ROOT / "examples" / "toy_experiment.py")
+
+    def _three_seeds(self) -> None:
+        for seed in ("42", "7", "123"):
+            r = self.cli("run", "--", sys.executable, self.TOY, seed)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_agg_last_three_markdown(self):
+        self._three_seeds()
+        r = self.cli("agg", "--last", "3", "--md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| val_acc | 3 |", r.stdout)
+
+    def test_agg_csv(self):
+        self._three_seeds()
+        r = self.cli("agg", "--last", "3", "--csv")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.startswith("metric,n,mean,std,min,max"))
+
+    def test_agg_text_with_explicit_ids(self):
+        self._three_seeds()
+        listed = self.cli("ls", "--json")
+        ids = [run[0] for run in json.loads(listed.stdout)["runs"]]
+        r = self.cli("agg", ids[0], ids[1])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("聚合 2 个快照", r.stdout)
+        self.assertIn("val_acc", r.stdout)
+
+    def test_agg_needs_selection(self):
+        r = self.cli("agg")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("要聚合哪些快照", r.stderr)
+
+    def test_agg_md_and_csv_conflict(self):
+        self._three_seeds()
+        r = self.cli("agg", "--last", "1", "--md", "--csv")
+        self.assertEqual(r.returncode, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
