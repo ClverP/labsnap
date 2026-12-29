@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.6.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg`。
+状态：**v0.7.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 20 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 22 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -85,6 +85,10 @@ python -m labsnap prune --force
 # 11. 多种子汇总：均值 ± 标准差（--md / --csv 直接出表）
 python -m labsnap agg --last 3
 python -m labsnap agg --last 3 --md
+
+# 12. 读 TensorBoard 的 events.out.tfevents（纯标准库，不装 tensorboard）
+python -m labsnap tb runs/exp1
+python -m labsnap tb runs/ --tag loss --json
 ```
 
 安装：
@@ -114,7 +118,7 @@ PYTHONPATH=src python -m labsnap --help
 
 ---
 
-## 真实输出（v0.6.0，本机 RTX 3060 12G）
+## 真实输出（v0.7.0，本机 RTX 3060 12G）
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -228,6 +232,20 @@ $ labsnap agg --last 2 --md
 
 `--md` / `--csv` 直接出论文/表格可用格式；标准差是样本标准差（n-1）；n<2 显示 `-` 而不是 0；某个指标不是每次都有，用实际出现的 n。**只算数，不判断"稳不稳"。**
 
+### `labsnap tb`
+
+```
+$ labsnap tb runs/
+读取 1 个 event 文件，41 个标量点：
+  runs/exp1/events.out.tfevents.1798551196.Pyh
+
+标签          点数  最后step  最后值  最小   最大
+train/loss  20  20      0.1  0.1  2
+val/acc     21  20      0.9  0.5  0.9
+```
+
+**零依赖**读 TensorBoard 的 `events.out.tfevents*` —— 不装 tensorboard、不装 tensorflow。手写三层：TFRecord 容器（长度 + 掩码 CRC32C）、Castagnoli CRC32C 查表、`Event`/`Summary`/`TensorProto` 的最小 protobuf 解码。只解析标量（`simple_value` 与 float/double/int tensor），直方图/图像/音频/计算图直接跳过。`--tag` 过滤，`--json` 给全部点。
+
 ---
 
 ## 快照里到底记了什么
@@ -273,7 +291,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 PYTHONPATH=src python -m pytest -q
 ```
 
-当前：**122 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13）。
+当前：**141 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13）。
 
 ## 路线图
 
@@ -283,13 +301,16 @@ PYTHONPATH=src python -m pytest -q
 - **v0.4（已完成）** `verify`：只读检查一条快照现在还能不能忠实重放，按 fail / warn / ok 三层给结论
 - **v0.5（已完成）** `rerun`：先过 `verify` 再重跑，逐项比对指标（`--tol` 容差、`--dry-run`、`--force`）；`prune`：清理停在 `running` 的孤儿快照（默认 dry-run，`--force` 才删）
 - **v0.6（已完成）** `agg`：多种子聚合 mean ± std，`--md` / `--csv` 直接出表
-- **v0.7（待定）**
+- **v0.7（已完成）** `tb`：纯标准库读 TensorBoard `events.out.tfevents`（TFRecord + CRC32C + protobuf 标量解码）
+- **v0.8（待定）**
+  - CI 加 lint / 类型检查（ruff + mypy）
   - 集成层：HF Trainer / Lightning / LeRobot —— 需装 torch/transformers 才能实测
-  - TensorBoard `events.out.tfevents` 纯标准库读取
+  - `tb` 的标量接入快照 / `agg`
 
 ## 已知限制
 
-- 只读 `metrics.json`，不支持 TensorBoard / W&B 的事件文件
+- 只读 `metrics.json`；TensorBoard 标量可用 `labsnap tb` 读，但不支持 W&B 事件文件，`tb` 结果也还没并入快照 / `agg`
+- `tb` 用 `tensorboardX` 写出的真实文件验证过（simple_value 路径）；TF2 `tensor` 路径只有合成字节测试，真实 TF2 文件未验证
 - 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测（但 CI 在 ubuntu 上跑通了测试）
 - 中断（Ctrl+C）时会留下 `status=running` 的快照；`prune` 只能按"开始时间超过 N 分钟"判断，**不能确认进程是否还活着**（没有记 pid）
 - 不是 git 仓库时（或没有 commit 时），`verify` 会判不可重放 —— 这是真的不可追溯，不是误报

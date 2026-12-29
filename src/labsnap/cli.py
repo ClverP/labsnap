@@ -32,6 +32,7 @@ from .collect import (
     scalar_summary,
 )
 from .agg import aggregate, to_csv, to_markdown, to_text
+from .tb import EVENTS_GLOB, TfEventError, find_event_files, iter_scalars, summarize
 from .config import CONFIG_NAME, find_project_root, load_config, write_default_config
 from .diff import DiffResult, diff_mapping, diff_snapshots, filter_sections, format_change
 from .doctor import has_failure, run_checks
@@ -732,6 +733,62 @@ def cmd_agg(args: argparse.Namespace) -> int:
     return 0
 
 
+# --------------------------------------------------------------------------- tb
+
+
+def cmd_tb(args: argparse.Namespace) -> int:
+    """读 TensorBoard event 文件里的标量（纯标准库）。"""
+    try:
+        files = find_event_files(args.path)
+    except FileNotFoundError as exc:
+        raise LabsnapError(str(exc)) from exc
+    if not files:
+        raise LabsnapError(f"{args.path} 下没有 {EVENTS_GLOB} 文件")
+
+    points = []
+    for path in files:
+        try:
+            points.extend(iter_scalars(path))
+        except TfEventError as exc:
+            raise LabsnapError(f"{path} 解析失败：{exc}") from exc
+    if args.tag:
+        points = [p for p in points if args.tag in p.tag]
+
+    if args.json:
+        payload = {
+            "files": [str(p) for p in files],
+            "points": [
+                {"tag": p.tag, "step": p.step, "value": p.value, "wall_time": p.wall_time}
+                for p in points
+            ],
+        }
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    print(f"读取 {len(files)} 个 event 文件，{len(points)} 个标量点：")
+    for path in files:
+        print(f"  {path}")
+
+    tags = summarize(points)
+    if not tags:
+        print("\n没有标量数据（文件里可能只有直方图/图像，或 tag 过滤后为空）。")
+        return 0
+
+    headers = ["标签", "点数", "最后step", "最后值", "最小", "最大"]
+    rows = [
+        [name, str(e["count"]), str(e["last_step"]), f"{e['last_value']:.6g}",
+         f"{e['min']:.6g}", f"{e['max']:.6g}"]
+        for name, e in tags.items()
+    ]
+    widths = [max(len(headers[i]), *(len(r[i]) for r in rows)) for i in range(len(headers))]
+    print()
+    print("  ".join(h.ljust(w) for h, w in zip(headers, widths)))
+    print("  ".join("-" * w for w in widths))
+    for row in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(row, widths)))
+    return 0
+
+
 # --------------------------------------------------------------------------- doctor
 
 
@@ -872,6 +929,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_agg.add_argument("--md", action="store_true", help="输出 Markdown 表")
     p_agg.add_argument("--csv", action="store_true", help="输出 CSV")
     p_agg.set_defaults(handler=cmd_agg)
+
+    p_tb = sub.add_parser(
+        "tb",
+        help="读 TensorBoard 的 events.out.tfevents 文件（纯标准库，不装 tensorboard）",
+        description="path 可以是单个 event 文件，或目录（递归找 events.out.tfevents*）。只解析标量。",
+    )
+    p_tb.add_argument("path", help="event 文件或目录")
+    p_tb.add_argument("--tag", default="", help="只显示 tag 名包含该子串的标量")
+    p_tb.add_argument("--json", action="store_true", help="机器可读输出（全部点）")
+    p_tb.set_defaults(handler=cmd_tb)
 
     return parser
 

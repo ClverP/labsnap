@@ -13,7 +13,7 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.6.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg`.
+Status: **v0.7.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
 > Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 20 entries: what changed, why, and what was given up). Worth more than this README.
 
@@ -93,6 +93,10 @@ labsnap prune --force
 # 11. seed aggregation: mean ± std table (--md / --csv ready for papers)
 labsnap agg --last 3
 labsnap agg --last 3 --md
+
+# 12. read scalar metrics from TensorBoard event files (pure stdlib, no tensorboard needed)
+labsnap tb runs/exp1
+labsnap tb runs/ --tag loss --json
 ```
 
 ### Install
@@ -124,7 +128,7 @@ A missing `metrics.json` is fine — labsnap simply records no metrics and never
 
 ---
 
-## Real output (v0.6.0, RTX 3060 12 GB)
+## Real output (v0.7.0, RTX 3060 12 GB)
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -236,6 +240,20 @@ $ labsnap agg --last 2 --md
 
 Sample standard deviation (n−1); `std` prints `-` when n<2 (never `0`); each metric uses the actual n of runs that reported it. **It only counts — it does not judge whether the result is "stable"**; that is your call as the experimenter.
 
+### `labsnap tb`
+
+```
+$ labsnap tb runs/
+读取 1 个 event 文件，41 个标量点：
+  runs/exp1/events.out.tfevents.1798551196.Pyh
+
+标签          点数  最后step  最后值  最小   最大
+train/loss  20  20      0.1  0.1  2
+val/acc     21  20      0.9  0.5  0.9
+```
+
+Reads TensorBoard `events.out.tfevents*` files **with zero dependencies** — no tensorboard, no tensorflow. Hand-rolled TFRecord container (length + masked CRC32C), Castagnoli CRC32C, and a minimal protobuf decoder for `Event` / `Summary` / `TensorProto` scalars. Scalars only (simple_value and float/double/int tensor values); histograms, images, audio and graphs are skipped. `--tag` filters, `--json` gives every point.
+
 ---
 
 ## What's inside a snapshot
@@ -283,7 +301,7 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 PYTHONPATH=src python -m pytest -q
 ```
 
-Currently **122 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13).
+Currently **141 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13).
 
 ## Roadmap
 
@@ -293,13 +311,16 @@ Currently **122 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.4 (done)** `verify`: read-only replayability check with fail / warn / ok tiers
 - **v0.5 (done)** `rerun` (verify → re-run → per-metric diff, `--tol`, `--dry-run`, `--force`); `prune` (orphaned `running` snapshots, dry-run by default)
 - **v0.6 (done)** `agg`: seed aggregation as mean ± std, `--md` / `--csv`
-- **v0.7 (planned)**
+- **v0.7 (done)** `tb`: pure-stdlib TensorBoard event reader (TFRecord + CRC32C + protobuf scalars)
+- **v0.8 (planned)**
+  - lint / type-check in CI (ruff + mypy)
   - integrations: HF Trainer / Lightning / LeRobot (needs torch/transformers to test properly)
-  - pure-stdlib reader for TensorBoard `events.out.tfevents`
+  - `tb` feeding scalars into snapshots / `agg`
 
 ## Known limitations
 
-- Only reads `metrics.json`; no TensorBoard / W&B event files (yet)
+- Only reads `metrics.json`; TensorBoard scalars can be read with `labsnap tb`, but W&B event files are not supported, and `tb` output is not yet merged into snapshots / `agg`
+- `tb` is tested against `tensorboardX`-written files (simple_value path) and synthetic bytes for the `tensor` (TF2) path — a real TF2 `tf.summary.scalar` file has not been tested
 - Tested on Windows 11 + Git Bash only; Linux not exercised locally (CI runs the test suite on ubuntu)
 - A Ctrl+C leaves a `status=running` snapshot; `prune` can only judge by "started more than N minutes ago" — it does **not** know whether a process is still alive (no pid recorded)
 - `verify` rejects non-git snapshots or snapshots without a commit — that is genuinely untraceable, not a false alarm

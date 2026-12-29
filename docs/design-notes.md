@@ -34,6 +34,8 @@
 | 18 | 2026-12-24 | 本地有 GPU 走不到"无 GPU 分支"，CI 无卡 runner 抓出误判 | 逻辑缺陷 |
 | 19 | 2026-12-24 | 为什么先做 rerun/prune 不做集成层 | 优先级决策 |
 | 20 | 2026-12-24 | rerun 判定语义：先验证再跑，默认零容差 | 判定设计 |
+| 21 | 2026-12-29 | 自己拼的字节只证明"自洽"：tb 的真实文件验证 | 验证方法 |
+| 22 | 2026-12-29 | 为什么 tb 只解析标量 | 范围决策 |
 
 ---
 
@@ -450,6 +452,52 @@ v0.5.0 = `rerun` + `prune`。集成层推到 v0.6+，并且**不再让用户等�
 
 **面试怎么讲**
 > "我没有让 rerun 默认成功。它先过 verify，不可重放就不跑；跑了之后指标逐项比对、默认零容差 —— GPU 训练有非确定性，给默认容差就是替用户说'差不多就行'，而'复现'这件事不能差不多。想放宽就让用户自己写 --tol。"
+
+---
+
+## 21. 自己拼的字节只证明"自洽"：tb 的真实文件验证
+
+**背景**
+`labsnap tb` 要零依赖读 TensorBoard 的 `events.out.tfevents`。格式分三层：TFRecord（长度 + 掩码 CRC + 数据 + 掩码 CRC）、protobuf（`Event` / `Summary` / `TensorProto`）、CRC32C。
+
+**决定：手写，不引依赖**
+需要的东西很少：CRC32C 查表 ~15 行、varint / wire-type 遍历 ~40 行、三个 message 的字段按号取值 ~60 行。引 tensorboard / tensorflow 是几百 MB 的依赖，只为了读几个标量 —— 不值得。代价：只覆盖用到的字段子集，遇到不认识的 wire type（3/4 group）直接报错。
+
+**问题：19 个合成测试全绿，能说明什么？**
+测试里我自己写了一个最小 protobuf 编码器来拼 TFRecord 字节。但**编码器和解码器是同一个人写的** —— 如果我误解了字段号、把 masked CRC 当成普通 CRC、或以为 repeated float 是非打包的，两边会犯同一个错，测试照样绿。**自己拼的字节只能证明自洽，不能证明和真实世界兼容。**
+
+**做法：找一个真实的写入方**
+临时 venv 里 `pip install tensorboardX`（2.6.5，不污染全局），用它真实写出 `events.out.tfevents.1798551196.Pyh`（20 个 step 的 `train/loss=2/s`、`val/acc=0.5+0.02s`，外加一个 step 0 的重复 tag），再用 `labsnap tb` 读：
+```
+标签          点数  最后step  最后值  最小   最大
+train/loss   20    20        0.1    0.1    2
+val/acc      21    20        0.9    0.5    0.9
+```
+与写入值逐项一致 → 真实文件的 `simple_value` 路径通过。
+
+**格式上的三个真实细节（如果只看文档，很容易写错）**
+1. TFRecord 的 CRC 是**掩码 CRC**：`((crc >> 15) | (crc << 17)) + 0xA282EAD8`，不是裸 CRC32C；
+2. proto3 的 `repeated float/double` 可能被打包成一段 bytes（wire 2），也可能是逐个 fixed32/fixed64（wire 5/1）—— 两种都要认；
+3. 标量有两种写法：`Summary.Value.simple_value`（tensorboardX / PyTorch SummaryWriter）和 `Summary.Value.tensor`（TF2 `tf.summary.scalar`，值在 `TensorProto.float_val`）。
+
+**未验证 / 代价**
+`tensor` 路径只有合成字节测试 —— 本机没有 TensorFlow，没拿真实 TF2 文件比对过。写进 README 已知限制，标"待验证"。`tb` 目前也还没有把结果并进快照 / `agg`。
+
+**面试怎么讲**
+> "手写解析器最危险的是自己写测试：编码和解码都是你一个人，格式理解错了也是对称的，测试照样绿。所以我后来装了个真实写入方 tensorboardX 生成真文件来对照，一次过。这件事之后我对'测试通过'这句话的理解变了——得先问是谁的数据。"
+
+---
+
+## 22. 为什么 `tb` 只解析标量
+
+**决定**
+直方图（HistogramProto）、图像（Image）、音频、计算图（graph_def）、embedding 一律跳过；只取 `simple_value` 与 `tensor` 里的 float/double/int 标量。
+
+**理由**
+labsnap 的定位是"看数、比对、聚合"。要画直方图/看图有 TensorBoard 自己；把它所有数据类型都实现，等于在 labsnap 里重写半个 TensorBoard。**范围砍到"标量"，这个功能才在一个下午写完、并且能说清边界。**
+
+**代价**
+想读 histogram/image 的人用不了 `tb` —— 文档写清楚"只解析标量"，不给错觉。
 
 ---
 
