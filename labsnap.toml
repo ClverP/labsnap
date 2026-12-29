@@ -20,3 +20,7 @@ packages = ["torch", "numpy", "transformers", "datasets", "accelerate", "peft", 
 [metrics]
 # 训练脚本在结束前把最终指标写到这个文件（相对执行目录）。
 path = "metrics.json"
+# 训练框架（HF Trainer / SummaryWriter）往这些目录写 TensorBoard event 文件。
+# 跑完自动把标量的最后值读进快照，不用你手写 metrics.json。留空列表 [] 关闭。
+# 只读本次运行期间新写出来的文件；目录不存在就跳过。
+tb_dirs = ["runs", "logs"]

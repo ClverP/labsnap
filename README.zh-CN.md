@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.7.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.8.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 23 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 26 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -116,9 +116,13 @@ PYTHONPATH=src python -m labsnap --help
 
 **只放"跑完才知道的测量结果"。** `seed` / 学习率 / 模型名属于**输入**，它们应该在命令行、`labsnap.toml` 或 git diff 里。把 `seed` 塞进 metrics.json，`diff` 会给你输出 `seed 123 变 2026 (+1547%)` 这种噪声（见 design-notes 第 12 条）。
 
+**指标也可以来自 TensorBoard，不用手写 metrics.json。** 如果你的框架往执行目录下的 `runs/` 或 `logs/` 写 `events.out.tfevents*`，`labsnap run` 会自动读**本次运行期间新写出来的**文件，把每个 tag 的最后值（以及最小/最大/点数）存进快照（见 design-notes 第 24 条）。配置项 `[metrics] tb_dirs = ["runs", "logs"]`，设成 `[]` 关闭。不存整条曲线。
+
+两种指标都有时，**同名键以 metrics.json 为准**（作者显式写下的比日志里顺手记的可信），其余 TensorBoard tag 作为补充（见 design-notes 第 25 条）。`diff` / `agg` / `rerun` / `ls` / `show` 都看合并后的结果。
+
 ---
 
-## 真实输出（v0.7.0，本机 RTX 3060 12G）
+## 真实输出（v0.8.0，本机 RTX 3060 12G）
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -258,6 +262,7 @@ val/acc     21  20      0.9  0.5  0.9
 | 配置 | `labsnap.toml` 的内容与 sha256 |
 | 执行 | 完整命令行、工作目录、起止时间、耗时、退出码、状态 |
 | 指标 | `metrics.json` 内容 |
+| TensorBoard | 本次运行期间 `tb_dirs` 下新产生的 event 文件：每个 tag 的最后值 / 最小 / 最大 / 点数，以及被跳过的文件 |
 | 日志 | 子进程 stdout+stderr 全量 |
 
 ### 隐私
@@ -296,7 +301,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**141 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**162 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -307,13 +312,15 @@ mypy
 - **v0.5（已完成）** `rerun`：先过 `verify` 再重跑，逐项比对指标（`--tol` 容差、`--dry-run`、`--force`）；`prune`：清理停在 `running` 的孤儿快照（默认 dry-run，`--force` 才删）
 - **v0.6（已完成）** `agg`：多种子聚合 mean ± std，`--md` / `--csv` 直接出表
 - **v0.7（已完成）** `tb`：纯标准库读 TensorBoard `events.out.tfevents`（TFRecord + CRC32C + protobuf 标量解码）
-- **v0.8（进行中）** CI 加 lint / 类型检查（ruff + mypy）—— 已完成
+- **v0.8（已完成）** CI 加 lint / 类型检查（ruff + mypy）；`labsnap run` 自动把 TensorBoard 标量（`runs/` / `logs/`）采进快照，并接入 `diff` / `agg` / `rerun`
+- **v0.9（计划）**
   - 集成层：HF Trainer / Lightning / LeRobot —— 需装 torch/transformers 才能实测
-  - `tb` 的标量接入快照 / `agg`
+  - 可选：CLI 英文提示
 
 ## 已知限制
 
-- 只读 `metrics.json`；TensorBoard 标量可用 `labsnap tb` 读，但不支持 W&B 事件文件，`tb` 结果也还没并入快照 / `agg`
+- 指标来自 `metrics.json` 或 TensorBoard `events.out.tfevents*`；不支持 W&B 事件文件
+- TensorBoard 自动采集只认 mtime >= 启动时刻的文件（不给容差），启动前就写好的文件按设计不读；`tb_dirs` 下超过 3 层目录、超过 20 个文件、单文件超过 256 MB 的会跳过并列在 `tb.skipped`
 - `tb` 用 `tensorboardX` 写出的真实文件验证过（simple_value 路径）；TF2 `tensor` 路径只有合成字节测试，真实 TF2 文件未验证
 - 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测（但 CI 在 ubuntu 上跑通了测试）
 - 中断（Ctrl+C）时会留下 `status=running` 的快照；`prune` 只能按"开始时间超过 N 分钟"判断，**不能确认进程是否还活着**（没有记 pid）

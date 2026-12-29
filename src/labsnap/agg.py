@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from .diff import flatten
-from .schema import Snapshot
+from .schema import Snapshot, effective_metrics
 
 
 @dataclass
@@ -41,7 +41,8 @@ def aggregate(snaps: Sequence[Snapshot]) -> list[AggRow]:
     order: list[str] = []
 
     for snap in snaps:
-        for key, value in flatten(snap.metrics.data).items():
+        # metrics.json 优先、TensorBoard 标量的最后值补充：只用一种指标来源的人也能聚合
+        for key, value in flatten(effective_metrics(snap)).items():
             if not _is_number(value):
                 continue
             if key not in values:

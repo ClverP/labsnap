@@ -4,7 +4,7 @@
 `pip install labsnap` 不拉任何第三方包，安装失败率最低，也少一类
 "半年后依赖升级把我干趴"的维护坑。
 
-已实现：init / run / ls / show / diff / report / doctor / verify / export / rerun / prune
+已实现：init / run / ls / show / diff / report / doctor / verify / export / rerun / prune / agg / tb
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from .collect import (
     collect_git,
     collect_hardware,
     collect_metrics,
+    collect_tb,
     commit_status,
     redact_path,
     scalar_summary,
@@ -38,7 +39,7 @@ from .diff import DiffResult, diff_mapping, diff_snapshots, filter_sections, for
 from .doctor import has_failure, run_checks
 from .export import write_export
 from .report import render_report
-from .schema import RunInfo, Snapshot
+from .schema import RunInfo, Snapshot, effective_metrics
 from .verify import verify_snapshot
 
 # commit 失效时的提示文案，show / diff 共用
@@ -108,8 +109,11 @@ def cmd_init(args: argparse.Namespace) -> int:
     print("\n下一步：")
     print("  labsnap run -- python examples/toy_experiment.py 42")
     print("  labsnap run -- python train.py --lr 3e-4")
-    print("\n指标约定：训练脚本结束前把最终指标写入 metrics.json：")
-    print('  {"val_acc": 0.91, "final_loss": 0.12, "seed": 42}')
+    print("\n指标约定（二选一，都给也行）：")
+    print("  1) 训练脚本结束前把最终指标写入 metrics.json：")
+    print('     {"val_acc": 0.91, "final_loss": 0.12, "seed": 42}')
+    print("  2) 用 TensorBoard 记日志（HF Trainer / SummaryWriter）写到 runs/ 或 logs/：")
+    print("     labsnap run 结束时会自动读其中的标量，不用手写 metrics.json")
     return 0
 
 
@@ -190,6 +194,7 @@ def _run_and_record(
     print(f"          cmd     {' '.join(cmd)}\n")
 
     started = time.perf_counter()
+    start_epoch = time.time()  # 给 TensorBoard 采集用：只看这之后 mtime 的 event 文件
     exit_code = 127
     try:
         if capture:
@@ -202,14 +207,20 @@ def _run_and_record(
         snap.run.exit_code = exit_code
         snap.run.status = "success" if exit_code == 0 else "failed"
         snap.metrics = collect_metrics(cwd, cfg)
+        snap.tb = collect_tb(cwd, root, cfg, start_epoch)
         store.save_snapshot(root, cfg.store_dir, snap)
 
     print(f"\n[labsnap] {'OK' if exit_code == 0 else 'FAILED'}  "
           f"exit={exit_code}  {_fmt_duration(snap.run.duration_s)}  run {snap.run.id}")
-    if snap.metrics.data:
-        print(f"          metrics  {scalar_summary(snap.metrics.data, limit=6)}")
+    metrics_view = effective_metrics(snap)
+    if metrics_view:
+        print(f"          metrics  {scalar_summary(metrics_view, limit=6)}")
     else:
         print(f"          没有读到 {cfg.metrics_path}（脚本没写指标，正常）")
+    if snap.tb.files or snap.tb.skipped:
+        skipped_note = f"，跳过 {len(snap.tb.skipped)} 个文件" if snap.tb.skipped else ""
+        print(f"          tb       {len(snap.tb.files)} 个 event 文件，"
+              f"{len(snap.tb.scalars)} 个标量{skipped_note}")
     if capture:
         print(f"          日志     {log_path}")
 
@@ -279,11 +290,13 @@ def cmd_rerun(args: argparse.Namespace) -> int:
     new = _run_and_record(root, cfg, orig.run.command, cwd=cwd, note=note, label="rerun")
 
     print("\n指标对比（原记录 vs 重跑）：")
-    if not orig.metrics.data and not new.metrics.data:
+    orig_metrics = effective_metrics(orig)
+    new_metrics = effective_metrics(new)
+    if not orig_metrics and not new_metrics:
         print("  两边都没有指标，无法比对（脚本不写 metrics.json 时属正常）。")
         return int(new.run.exit_code or 0)
 
-    changes, same = diff_mapping(orig.metrics.data, new.metrics.data)
+    changes, same = diff_mapping(orig_metrics, new_metrics)
     tol = float(args.tol)
     if tol > 0:
         diverged = [
@@ -395,7 +408,7 @@ def cmd_ls(args: argparse.Namespace) -> int:
                 _fmt_duration(snap.run.duration_s),
                 "-" if snap.run.exit_code is None else str(snap.run.exit_code),
                 status,
-                scalar_summary(snap.metrics.data) or "-",
+                scalar_summary(effective_metrics(snap)) or "-",
             ]
         )
 
@@ -478,11 +491,23 @@ def cmd_show(args: argparse.Namespace) -> int:
         _kv_block("配置", [("file", snap.config.source), ("sha256", snap.config.sha256)])
 
     if snap.metrics.data:
-        print("\n指标")
+        print("\n指标  （metrics.json）")
         for key, value in snap.metrics.data.items():
             print(f"  {key}  {value}")
     else:
         print("\n指标  （没有 metrics.json）")
+
+    if snap.tb.files or snap.tb.skipped:
+        print(f"\nTensorBoard  （{len(snap.tb.files)} 个 event 文件，{len(snap.tb.scalars)} 个标量）")
+        for rel in snap.tb.files:
+            print(f"  {rel}")
+        for tag, entry in snap.tb.scalars.items():
+            last = entry.get("last_value")
+            last_text = f"{last:g}" if isinstance(last, float) else str(last)
+            print(f"  {tag}  最后 {last_text}  step {entry.get('last_step')}"
+                  f"  （{entry.get('count')} 点）")
+        for note in snap.tb.skipped:
+            print(f"  [!] 跳过 {note}")
     return 0
 
 

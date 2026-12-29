@@ -38,6 +38,10 @@ DEFAULT_ENV_WHITELIST = [
     "NCCL_DEBUG",
 ]
 
+# 默认扫这些目录（相对执行目录）找 TensorBoard 的 event 文件。
+# 只在"这次运行期间新写出来的"文件才读，旧实验留下的不管。换成 [] 关闭。
+DEFAULT_TB_DIRS = ["runs", "logs"]
+
 
 @dataclass
 class Config:
@@ -48,6 +52,7 @@ class Config:
     env_whitelist: list[str] = field(default_factory=lambda: list(DEFAULT_ENV_WHITELIST))
     packages: list[str] = field(default_factory=lambda: list(DEFAULT_PACKAGES))
     metrics_path: str = "metrics.json"
+    tb_dirs: list[str] = field(default_factory=lambda: list(DEFAULT_TB_DIRS))
     note: str = ""
 
     @property
@@ -89,6 +94,7 @@ def load_config(root: Path) -> Config:
         env_whitelist=list(collect.get("env_whitelist", DEFAULT_ENV_WHITELIST)),
         packages=list(collect.get("packages", DEFAULT_PACKAGES)),
         metrics_path=str(metrics.get("path", "metrics.json")),
+        tb_dirs=[str(x) for x in metrics.get("tb_dirs", DEFAULT_TB_DIRS)],
         note=str(project.get("note", "")),
     )
 
@@ -117,6 +123,10 @@ packages = ["torch", "numpy", "transformers", "datasets", "accelerate", "peft", 
 [metrics]
 # 训练脚本在结束前把最终指标写到这个文件（相对执行目录）。
 path = "metrics.json"
+# 训练框架（HF Trainer / SummaryWriter）往这些目录写 TensorBoard event 文件。
+# 跑完自动把标量的最后值读进快照，不用你手写 metrics.json。留空列表 [] 关闭。
+# 只读本次运行期间新写出来的文件；目录不存在就跳过。
+tb_dirs = ["runs", "logs"]
 """
 
 

@@ -13,9 +13,9 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.7.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.8.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 23 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 26 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -126,9 +126,13 @@ A missing `metrics.json` is fine — labsnap simply records no metrics and never
 
 **Only put measurements you learned after the run in there.** `seed` / learning rate / model name are *inputs*: they belong in the command line, `labsnap.toml` or a git diff. If you put `seed` into `metrics.json`, `diff` will print noise like `seed 123 → 2026 (+1547%)` (design-notes #12).
 
+**Metrics can also come from TensorBoard — no `metrics.json` needed.** If your framework writes `events.out.tfevents*` under `runs/` or `logs/` (relative to the working directory), `labsnap run` reads the scalars from files created **during that run** and stores each tag's last value plus min/max/count (design-notes #24). Configure with `[metrics] tb_dirs = ["runs", "logs"]` (`[]` disables it). The full curve is not stored.
+
+When both sources exist, **`metrics.json` wins** on colliding keys and the remaining TensorBoard tags are added as a fallback (design-notes #25). `diff`, `agg`, `rerun`, `ls` and `show` all see this merged view.
+
 ---
 
-## Real output (v0.7.0, RTX 3060 12 GB)
+## Real output (v0.8.0, RTX 3060 12 GB)
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -266,6 +270,7 @@ Reads TensorBoard `events.out.tfevents*` files **with zero dependencies** — no
 | Config | contents and sha256 of `labsnap.toml` |
 | Execution | full command line, cwd, start/end time, duration, exit code, status |
 | Metrics | contents of `metrics.json` |
+| TensorBoard | event files created during this run under `tb_dirs`: per-tag last value / min / max / count, plus skipped files |
 | Log | full subprocess stdout+stderr |
 
 ### Privacy
@@ -306,7 +311,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **141 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **162 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -317,13 +322,15 @@ Currently **141 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.5 (done)** `rerun` (verify → re-run → per-metric diff, `--tol`, `--dry-run`, `--force`); `prune` (orphaned `running` snapshots, dry-run by default)
 - **v0.6 (done)** `agg`: seed aggregation as mean ± std, `--md` / `--csv`
 - **v0.7 (done)** `tb`: pure-stdlib TensorBoard event reader (TFRecord + CRC32C + protobuf scalars)
-- **v0.8 (in progress)** lint / type-check in CI (ruff + mypy) — done
+- **v0.8 (done)** lint + type-check in CI (ruff + mypy); `labsnap run` auto-captures TensorBoard scalars from `runs/` / `logs/` into the snapshot and feeds `diff` / `agg` / `rerun`
+- **v0.9 (planned)**
   - integrations: HF Trainer / Lightning / LeRobot (needs torch/transformers to test properly)
-  - `tb` feeding scalars into snapshots / `agg`
+  - optional: CLI i18n
 
 ## Known limitations
 
-- Only reads `metrics.json`; TensorBoard scalars can be read with `labsnap tb`, but W&B event files are not supported, and `tb` output is not yet merged into snapshots / `agg`
+- Metrics come from `metrics.json` or TensorBoard `events.out.tfevents*`; W&B event files are not supported
+- TensorBoard auto-capture reads only files whose mtime is >= the run's start time (no grace window), so a file written before `labsnap run` started is ignored by design; files deeper than 3 levels under `tb_dirs`, beyond 20 files, or larger than 256 MB are skipped and listed in `tb.skipped`
 - `tb` is tested against `tensorboardX`-written files (simple_value path) and synthetic bytes for the `tensor` (TF2) path — a real TF2 `tf.summary.scalar` file has not been tested
 - Tested on Windows 11 + Git Bash only; Linux not exercised locally (CI runs the test suite on ubuntu)
 - A Ctrl+C leaves a `status=running` snapshot; `prune` can only judge by "started more than N minutes ago" — it does **not** know whether a process is still alive (no pid recorded)

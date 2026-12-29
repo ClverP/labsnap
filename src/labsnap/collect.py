@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import importlib.metadata as md
 import json
@@ -20,10 +21,17 @@ from pathlib import Path
 from typing import Any
 
 from .config import Config
-from .schema import ConfigInfo, EnvInfo, GitInfo, HardwareInfo, MetricsInfo
+from .schema import ConfigInfo, EnvInfo, GitInfo, HardwareInfo, MetricsInfo, TbInfo
+from .tb import EVENTS_GLOB, ScalarPoint, TfEventError, iter_scalars, summarize
 
 GIT_TIMEOUT = 10
 SMI_TIMEOUT = 5
+
+# TensorBoard 采集的护栏：目录里可能堆着几百个历史 event 文件、单个文件可能上 GB。
+# 只读本次运行期间新写入的，并设上限，超了就记到 skipped 里，不静默丢。
+TB_MAX_DEPTH = 3
+TB_MAX_FILES = 20
+TB_MAX_BYTES = 256 * 1024 * 1024
 
 
 def _run(cmd: list[str], cwd: Path | None = None, timeout: int = GIT_TIMEOUT) -> tuple[int, str]:
@@ -254,6 +262,100 @@ def collect_metrics(cwd: Path, cfg: Config) -> MetricsInfo:
     except (OSError, json.JSONDecodeError):
         info.source = str(Path(cfg.metrics_path))
         info.data = {"_error": "metrics 文件存在但读不出合法 JSON"}
+    return info
+
+
+# --------------------------------------------------------------------------- TensorBoard
+
+
+def _recent_event_files(base: Path, since_epoch: float) -> list[Path]:
+    """在 base 下（限深度）找 mtime 不早于 since_epoch 的 event 文件。
+
+    为什么按 mtime 过滤：`runs/` 里通常堆着上一次、上上次实验留下的 event 文件。
+    本次运行"有没有产生新的 event"是唯一能区分它们的信号（event 文件名带时间戳和主机名，
+    但格式不可靠，别解析它）。判据是 mtime >= 进程启动时刻，不给容差：
+    容差会把上一次刚结束的实验也算进来（测试抓到过）。
+    """
+    found: list[Path] = []
+    base = base.resolve()
+    base_depth = len(base.parts)
+    for dirpath, dirnames, filenames in os.walk(base):
+        current = Path(dirpath)
+        if len(current.parts) - base_depth >= TB_MAX_DEPTH:
+            # 太深的目录整个不读（包括它自身的文件）。只清 dirnames 的话，
+            # 该层目录里的文件还会被处理 —— 深度限制必须在这里 continue。
+            dirnames[:] = []
+            continue
+        for name in filenames:
+            if not fnmatch.fnmatch(name, EVENTS_GLOB):
+                continue
+            path = current / name
+            try:
+                if path.stat().st_mtime < since_epoch:
+                    continue
+            except OSError:
+                continue
+            found.append(path)
+    return sorted(found)
+
+
+def _display_path(path: Path, cwd: Path, root: Path, cfg: Config) -> str:
+    """快照里只记相对执行目录的路径；脱敏开关打开时再过一遍 redact_path。"""
+    try:
+        text = str(path.resolve().relative_to(Path(cwd).resolve()))
+    except ValueError:
+        text = str(path)
+    if os.sep != "/":
+        text = text.replace(os.sep, "/")
+    return redact_path(text, root) if cfg.redact else text
+
+
+def collect_tb(cwd: Path, root: Path, cfg: Config, since_epoch: float) -> TbInfo:
+    """扫 cfg.tb_dirs 里这次运行新产生的 event 文件，把标量摘要写进快照。
+
+    读不出来（截断、CRC 错）或超过上限的文件记到 skipped，不抛异常 ——
+    一个坏 event 文件不能让整次实验的记录失败。
+    """
+    info = TbInfo()
+    if not cfg.tb_dirs:
+        return info
+
+    # 只认本次运行写出的文件：mtime 早于启动时刻的一律不读（理由见 _recent_event_files）
+
+    since = since_epoch
+    candidates: list[Path] = []
+    for entry in cfg.tb_dirs:
+        base = Path(entry)
+        if not base.is_absolute():
+            base = Path(cwd) / base
+        if not base.is_dir():
+            continue
+        candidates.extend(_recent_event_files(base, since))
+    if not candidates:
+        return info
+    candidates.sort()
+
+    for extra in candidates[TB_MAX_FILES:]:
+        info.skipped.append(
+            f"{_display_path(extra, cwd, root, cfg)}（超过本次最多读 {TB_MAX_FILES} 个文件的上限）"
+        )
+    points: list[ScalarPoint] = []
+    for path in candidates[:TB_MAX_FILES]:
+        shown = _display_path(path, cwd, root, cfg)
+        try:
+            size = path.stat().st_size
+            if size > TB_MAX_BYTES:
+                info.skipped.append(
+                    f"{shown}（{size / 1024 / 1024:.0f} MB，超过 {TB_MAX_BYTES // 1024 // 1024} MB 上限）"
+                )
+                continue
+            points.extend(iter_scalars(path))
+        except (OSError, TfEventError) as exc:
+            info.skipped.append(f"{shown}（{exc}）")
+            continue
+        info.files.append(shown)
+
+    info.scalars = summarize(points)
     return info
 
 

@@ -89,6 +89,20 @@ class MetricsInfo:
 
 
 @dataclass
+class TbInfo:
+    """TensorBoard event 文件里读到的标量摘要（每个 tag 的统计，不存整条曲线）。
+
+    与 MetricsInfo 分开存：metrics.json 是"作者有意写下的最终指标"，
+    tb 是"训练框架顺手记的过程日志"。混成一坨就说不清来源，也会互相覆盖。
+    files / skipped 都是相对执行目录的路径（脱敏后的），不存绝对路径。
+    """
+
+    files: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    scalars: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+@dataclass
 class Snapshot:
     schema_version: int = SCHEMA_VERSION
     labsnap_version: str = ""
@@ -98,6 +112,7 @@ class Snapshot:
     hardware: HardwareInfo = field(default_factory=HardwareInfo)
     config: ConfigInfo = field(default_factory=ConfigInfo)
     metrics: MetricsInfo = field(default_factory=MetricsInfo)
+    tb: TbInfo = field(default_factory=TbInfo)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -130,6 +145,7 @@ class Snapshot:
             hardware=_fill(HardwareInfo, raw.get("hardware")),
             config=_fill(ConfigInfo, raw.get("config")),
             metrics=_fill(MetricsInfo, raw.get("metrics")),
+            tb=_fill(TbInfo, raw.get("tb")),
         )
 
 
@@ -139,3 +155,19 @@ def _fill(cls: type, data: Any):
         return cls()
     known = {f.name for f in dataclasses.fields(cls)}
     return cls(**{k: v for k, v in data.items() if k in known})
+
+
+def effective_metrics(snap: "Snapshot") -> dict[str, Any]:
+    """一次快照"实际可用的指标"：TensorBoard 标量的最后值打底，metrics.json 覆盖同名键。
+
+    为什么合并而不是二选一：
+    - 只用 metrics.json：用 HF Trainer / SummaryWriter 的人拿不到任何数字（他们不写这个文件）。
+    - 只用 tb：手写 metrics.json 的人被忽略，而且过程日志里几十个 tag 会淹没最终指标。
+    - 合并时 **metrics.json 优先**：作者显式写下的"最终指标"比日志里顺手记的值更可信。
+    """
+    merged: dict[str, Any] = {}
+    for tag, entry in snap.tb.scalars.items():
+        if isinstance(entry, dict) and "last_value" in entry:
+            merged[tag] = entry["last_value"]
+    merged.update(snap.metrics.data)
+    return merged

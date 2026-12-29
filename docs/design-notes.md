@@ -37,6 +37,9 @@
 | 21 | 2026-12-29 | 自己拼的字节只证明"自洽"：tb 的真实文件验证 | 验证方法 |
 | 22 | 2026-12-29 | 为什么 tb 只解析标量 | 范围决策 |
 | 23 | 2026-12-29 | lint 只开语法/pyflakes 规则，不开风格规则 | 工程取舍 |
+| 24 | 2026-12-29 | TensorBoard 采集按 mtime 过滤：1 秒容差会把上一次的实验算进来 | 判定设计 |
+| 25 | 2026-12-29 | 指标两个来源：metrics.json 覆盖 TensorBoard，显式大于隐式 | 约定 |
+| 26 | 2026-12-29 | "取最新快照"按目录名排序是错的（同秒 run id 随机）| 测试缺陷 |
 
 ---
 
@@ -519,6 +522,68 @@ CI 里加 `ruff check src tests` 和 `mypy`。但 ruff 的 `[tool.ruff.lint] sel
 
 ---
 
+## 24. TensorBoard 采集按 mtime 过滤：1 秒容差会把上一次的实验算进来
+
+**现象**
+给 `labsnap run` 加"自动读 TensorBoard 标量"后，第一次测试就挂了：第二次运行明明什么都没写，快照里却带着第一次运行的 event 文件（`runs/first/events.out.tfevents.1`）。此外另一条测试挂了：`runs/a/b/c/` 这种第 3 层目录里的文件也被读了。
+
+**原因**
+两处都是边界写错：
+1. 我最初给 mtime 判断加了 1 秒容差（"怕有些文件系统 mtime 只到秒"），结果**上一次刚结束的实验**（0.5 秒前写的文件）落在了容差里。两次运行的间隔小于 1 秒时必现。
+2. 深度判断写成"到第 3 层就清空 `dirnames`"，但 `os.walk` 在清空 `dirnames` 之前已经把**当前层**的 `filenames` 交出来了 —— 深度限制没挡住这一层的文件。
+
+**决定**
+- mtime 判据改成严格 `>= 启动时刻`，**不给容差**。理由：NTFS / ext4 / APFS 都是亚秒精度，能给"怕 mtime 只到秒"兜底的场景几乎不存在；而容差换来的是"上次实验混进来"这种静默错误，比漏读一个文件严重得多。
+- 深度判断改成 `>= TB_MAX_DEPTH` 时 `continue`（整层不读），而不是只清 `dirnames`。
+
+**代价**
+极少数粗糙文件系统（FAT32 之类）上，运行期间新写的文件可能因为 mtime 被向下取整到启动前而被漏读。接受这个代价，文档里写清判据。
+
+**面试怎么讲**
+> "给采集加 mtime 过滤时我加了个 1 秒容差，结果两次运行间隔不到 1 秒时，上一次的 event 文件被算进了这一次。这属于静默错误 —— 它不会报错，只会让记录变脏。去掉容差，判据改成严格的 `mtime >= 启动时刻`，并在测试里专门加了'第二次跑什么都不写时不能读到第一次的文件'。顺带修了 `os.walk` 的深度剪枝：清空 `dirnames` 只阻止往下走，当前层的文件已经被交出来了，得 `continue`。"
+
+---
+
+## 25. 指标两个来源：metrics.json 覆盖 TensorBoard，显式大于隐式
+
+**现象**
+用户要么写 `metrics.json`，要么让框架往 `runs/` 写 event 文件（HF Trainer 默认就写 TensorBoard）。两种都要支持，但快照里怎么放、比较时怎么算没定义清楚。
+
+**决定**
+1. 存储上**分开**：`snapshot.metrics`（来自 metrics.json）和 `snapshot.tb`（来自 event 文件，只存每个 tag 的 count / last_step / last_value / min / max）。
+2. 比较时**合并**（`schema.effective_metrics`）：`tb` 标量的最后值打底，`metrics.json` **覆盖**同名键。
+3. `diff` / `agg` / `rerun` / `ls` / `show` 全部走 `effective_metrics`，不在每个命令里重复合并逻辑。
+4. `metrics.json` 覆盖 `tb` 的理由：文件是作者**显式写下**的最终指标，而 tb 是框架顺手记的过程日志 —— 显式优先于隐式。
+
+**代价**
+- 快照 JSON 里多了一个 `tb` 段（每个 tag 5 个字段），一次训练上百个 tag 时会占几 KB。
+- `agg` 会把 tb 里的过程 tag（`train/loss` 等）也列进表 —— 对读的人是噪声，但工具不知道哪个重要，宁可都列出来让他自己看 `--md` 后的表。
+- 老快照（v0.7 之前）没有 `tb` 字段，`_fill` 过滤未知字段 + 默认 `TbInfo()` 兼容，**不需要升 schema_version**（字段只增不改）。
+
+**面试怎么讲**
+> "支持两个指标来源时，我没有把它们混成一个字段：存储分开、读取合并，合并规则是显式写的 metrics.json 覆盖日志里的 TensorBoard。合并放在一个函数里，diff/agg/rerun 都调它。这样老快照不用迁移 —— schema 只加了字段，读取端用 `_fill` 过滤未知键，前向兼容。"
+
+---
+
+## 26. "取最新快照"按目录名排序是错的（同秒 run id 随机）
+
+**现象**
+`test_tb_collect.py` 里的"第二次运行不能复用第一次的 event 文件"每隔七八次失败一次。失败内容是"最新快照"里仍带着第一次的 tb 文件。
+
+**原因**
+测试用 `sorted(dirs)[-1]` 取最新目录。run id 是 `YYYYMMDD-HHMMSS-<6位随机十六进制>`，两次运行落在同一秒时，**目录名顺序是随机的**，取到的可能正是第一次。测试辅助函数 `latest_snapshot()` 在 `test_cli.py` 里也是同样写法 —— 只是那里单次运行居多，没撞上。
+
+**决定**
+两处测试的 `latest_snapshot` 都改成按 `snapshot.json` 的 `st_mtime_ns` 取最新。理由：两次运行谁后结束是确定的，文件 mtime 的纳秒精度远好于秒级 run id 的随机尾缀。
+
+**代价**
+测试依赖文件 mtime 精度，理论上在只到秒级的文件系统上仍可能碰上。目前只在 NTFS 上跑，接受。
+
+**面试怎么讲**
+> "一个测试偶发失败，查下来不是功能问题，是测试自己用目录名排序找最新快照 —— 我的 run id 带随机后缀，两次运行落在同一秒时排序不成立。改成按 snapshot.json 的 mtime 取最新，并且把另一处同样的写法一起修了。偶发失败的测试要当 bug 修，不能 rerun 到绿就算了。"
+
+---
+
 ## 待办：这些坑还留着
 
 - `prune` 不能判断"进程是否还活着"（没记 pid）—— 目前只按 started_at 超过 N 分钟判断；`doctor` 也会列出 running 项
@@ -527,5 +592,5 @@ CI 里加 `ruff check src tests` 和 `mypy`。但 ruff 的 `[tool.ruff.lint] sel
 - 只在 Windows + Git Bash 实测过，Ubuntu 只跑过 CI 测试（第 18 条已靠 CI 抓过问题）
 - `export` 无法覆盖 `/e/a/b` 这种小写盘符路径（第 14 条）
 - 集成层（HF Trainer / Lightning / LeRobot）未做：本机未装 torch，等真实训练脚本出现后再做
-- TensorBoard event 文件解析未做（目前只读 metrics.json）
-- 多种子方差汇总未做
+- TensorBoard 只读标量，且只认 `runs/` / `logs/` 下 3 层内、mtime >= 启动时刻的文件；W&B 事件文件不支持（第 24 条）
+- TB 标量的 `last_value` 是 float32 原样值（0.9 存成 0.899999976），展示时按 `:g` 格式化，但 JSON 里是原始精度

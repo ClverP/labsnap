@@ -49,9 +49,11 @@ class CliTestBase(unittest.TestCase):
         )
 
     def latest_snapshot(self) -> dict:
+        # 按 snapshot.json 的 mtime 取最新：同一秒内两次运行的目录名顺序是随机的
         runs_dir = self.work / ".labsnap"
-        dirs = sorted(p for p in runs_dir.iterdir() if p.is_dir())
-        return json.loads((dirs[-1] / "snapshot.json").read_text(encoding="utf-8"))
+        files = [p / "snapshot.json" for p in runs_dir.iterdir() if (p / "snapshot.json").is_file()]
+        latest = max(files, key=lambda f: f.stat().st_mtime_ns)
+        return json.loads(latest.read_text(encoding="utf-8"))
 
 
 class TestInit(CliTestBase):

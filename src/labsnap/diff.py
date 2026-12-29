@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
-from .schema import Snapshot
+from .schema import Snapshot, effective_metrics
 
 # `diff --only` 接受中文节名，也接受英文别名（命令行里敲中文麻烦）
 SECTION_NAMES = ("执行", "代码", "配置", "指标", "环境", "硬件")
@@ -182,7 +182,8 @@ def diff_snapshots(a: Snapshot, b: Snapshot) -> DiffResult:
     )
 
     result.sections.append(_section("配置", a.config.data, b.config.data))
-    result.sections.append(_section("指标", a.metrics.data, b.metrics.data))
+    # metrics.json 与 TensorBoard 标量合并后比（metrics.json 优先）。用户只写了一种也能比。
+    result.sections.append(_section("指标", effective_metrics(a), effective_metrics(b)))
 
     env_a = {"python": a.env.python, **{f"packages.{k}": v for k, v in a.env.packages.items()}}
     env_b = {"python": b.env.python, **{f"packages.{k}": v for k, v in b.env.packages.items()}}
