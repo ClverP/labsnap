@@ -15,7 +15,7 @@
 
 状态：**v0.7.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 22 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 23 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -289,9 +289,14 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 # 装了 pytest 也能跑
 PYTHONPATH=src python -m pytest -q
+
+# lint + 类型检查（仅开发依赖，不是运行时依赖）
+pip install ruff mypy
+ruff check src tests
+mypy
 ```
 
-当前：**141 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13）。
+当前：**141 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -302,8 +307,7 @@ PYTHONPATH=src python -m pytest -q
 - **v0.5（已完成）** `rerun`：先过 `verify` 再重跑，逐项比对指标（`--tol` 容差、`--dry-run`、`--force`）；`prune`：清理停在 `running` 的孤儿快照（默认 dry-run，`--force` 才删）
 - **v0.6（已完成）** `agg`：多种子聚合 mean ± std，`--md` / `--csv` 直接出表
 - **v0.7（已完成）** `tb`：纯标准库读 TensorBoard `events.out.tfevents`（TFRecord + CRC32C + protobuf 标量解码）
-- **v0.8（待定）**
-  - CI 加 lint / 类型检查（ruff + mypy）
+- **v0.8（进行中）** CI 加 lint / 类型检查（ruff + mypy）—— 已完成
   - 集成层：HF Trainer / Lightning / LeRobot —— 需装 torch/transformers 才能实测
   - `tb` 的标量接入快照 / `agg`
 

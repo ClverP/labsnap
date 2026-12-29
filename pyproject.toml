@@ -25,7 +25,20 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "build"]
+dev = ["pytest>=8", "build", "ruff", "mypy"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+# 只开经典默认集（语法/pyflakes）—— 风格问题交给 formatter，不阻塞 CI
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]
+ignore_missing_imports = true
 
 [project.scripts]
 labsnap = "labsnap.cli:main"

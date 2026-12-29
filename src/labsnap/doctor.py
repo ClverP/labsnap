@@ -16,6 +16,7 @@ from pathlib import Path
 from . import store
 from .collect import _run, commit_status
 from .config import Config
+from .schema import Snapshot
 
 # 环境变量白名单里出现这些字样就告警：大概率会把凭据写进快照
 SENSITIVE_MARKERS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY")
@@ -67,8 +68,8 @@ def _suspicious_env_vars(names: list[str]) -> list[str]:
     ]
 
 
-def _recent_snapshots(root: Path, store_dir: str) -> list[tuple[str, object]]:
-    out: list[tuple[str, object]] = []
+def _recent_snapshots(root: Path, store_dir: str) -> list[tuple[str, Snapshot]]:
+    out: list[tuple[str, Snapshot]] = []
     for run_id in store.list_run_ids(root, store_dir)[:COMMIT_CHECK_LIMIT]:
         try:
             out.append((run_id, store.load_snapshot(root, store_dir, run_id)))
@@ -83,7 +84,8 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
 
     # 1. 配置文件
     if cfg.enabled:
-        findings.append(Finding("ok", "配置", f"找到 {cfg.source.name}"))
+        source_name = cfg.source.name if cfg.source is not None else "?"
+        findings.append(Finding("ok", "配置", f"找到 {source_name}"))
     else:
         findings.append(Finding("warn", "配置", "没有 labsnap.toml，全部用默认值", "labsnap init"))
 

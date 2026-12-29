@@ -121,7 +121,6 @@ class Snapshot:
 
             print(f"[labsnap] warning: {msg}（尽力读取）", file=sys.stderr)
 
-        known = {f.name for f in dataclasses.fields(cls)}
         return cls(
             schema_version=version if isinstance(version, int) else SCHEMA_VERSION,
             labsnap_version=raw.get("labsnap_version", ""),

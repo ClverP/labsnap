@@ -151,8 +151,8 @@ def _check_environment(snap: Snapshot, root: Path) -> list[Check]:
         checks.append(Check("ok", "包版本", f"{len(snap.env.packages)} 个记录的包均一致"
                             if snap.env.packages else "未记录包版本"))
 
-    recorded_gpus = [g.get("name") for g in snap.hardware.gpus]
-    current_gpus = [g.get("name") for g in collect_hardware().gpus]
+    recorded_gpus = [str(g.get("name") or "?") for g in snap.hardware.gpus]
+    current_gpus = [str(g.get("name") or "?") for g in collect_hardware().gpus]
     # "记录时没 GPU" 不等于"不一致"：如果当前也没 GPU，两边一致就该判 ok。
     # （这个分支在有 3060 的本地永远走不到，是 CI 的无 GPU runner 首次触发的 —— design-notes 第 18 条）
     if recorded_gpus == current_gpus:

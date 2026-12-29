@@ -15,7 +15,7 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 Status: **v0.7.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 22 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 23 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -299,9 +299,14 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 # or with pytest if you have it
 PYTHONPATH=src python -m pytest -q
+
+# lint + type-check (dev-only, not runtime deps)
+pip install ruff mypy
+ruff check src tests
+mypy
 ```
 
-Currently **141 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13).
+Currently **141 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -312,8 +317,7 @@ Currently **141 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.5 (done)** `rerun` (verify → re-run → per-metric diff, `--tol`, `--dry-run`, `--force`); `prune` (orphaned `running` snapshots, dry-run by default)
 - **v0.6 (done)** `agg`: seed aggregation as mean ± std, `--md` / `--csv`
 - **v0.7 (done)** `tb`: pure-stdlib TensorBoard event reader (TFRecord + CRC32C + protobuf scalars)
-- **v0.8 (planned)**
-  - lint / type-check in CI (ruff + mypy)
+- **v0.8 (in progress)** lint / type-check in CI (ruff + mypy) — done
   - integrations: HF Trainer / Lightning / LeRobot (needs torch/transformers to test properly)
   - `tb` feeding scalars into snapshots / `agg`
 

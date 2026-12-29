@@ -36,6 +36,7 @@
 | 20 | 2026-12-24 | rerun 判定语义：先验证再跑，默认零容差 | 判定设计 |
 | 21 | 2026-12-29 | 自己拼的字节只证明"自洽"：tb 的真实文件验证 | 验证方法 |
 | 22 | 2026-12-29 | 为什么 tb 只解析标量 | 范围决策 |
+| 23 | 2026-12-29 | lint 只开语法/pyflakes 规则，不开风格规则 | 工程取舍 |
 
 ---
 
@@ -498,6 +499,23 @@ labsnap 的定位是"看数、比对、聚合"。要画直方图/看图有 Tenso
 
 **代价**
 想读 histogram/image 的人用不了 `tb` —— 文档写清楚"只解析标量"，不给错觉。
+
+---
+
+## 23. lint 只开语法/pyflakes 规则，不开风格规则
+
+**决定**
+CI 里加 `ruff check src tests` 和 `mypy`。但 ruff 的 `[tool.ruff.lint] select` 只开 `E4/E7/E9/F`（import 错误、语句错误、语法错误、pyflakes）—— 不开全部 `E/W` 风格线，也不开 `RUF`/`PLW` 之类的扩展规则集。mypy 用默认严格度 + `files=["src"]`。
+
+**理由**
+- 全量风格规则（行宽、引号、空白）噪音大且与功能无关 —— 第一次跑就 62 条，绝大多数是格式偏好。**CI 的价值是挡住真错误，不是替人改风格。**
+- 真错误是有的：第一次跑 ruff 抓到 3 个未用 import + 1 个未用局部变量；mypy 抓到 8 处类型问题（`", ".join(list[Any|None])`、`cfg.source` 可能为 None、`points` 缺标注、`tuple[str, object]` 导致 `.run` 无属性）。都是会藏 bug 的地方，比如 `str | None` 进 `join` 真运行时可能 `TypeError`。
+
+**代价**
+风格不统一（留给 formatter，不阻塞 CI）；mypy 只查 `src`，测试代码不查类型。
+
+**面试怎么讲**
+> "给项目加 CI lint 时我没把 ruff 全规则打开 —— 第一次跑 62 条里绝大多数是行宽引号这种风格偏好，那种东西会让团队学会无视 CI。我只留语法和 pyflakes 那组，加上 mypy；结果共修了 12 个真问题，比如把 `str | None` 的 join 和可能为 None 的 `cfg.source` 标出来。"
 
 ---
 

@@ -14,7 +14,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from labsnap import store  # noqa: E402
-from labsnap.config import Config, load_config  # noqa: E402
+from labsnap.config import load_config  # noqa: E402
 from labsnap.doctor import has_failure, run_checks, store_is_ignored  # noqa: E402
 from labsnap.schema import RunInfo, Snapshot  # noqa: E402
 

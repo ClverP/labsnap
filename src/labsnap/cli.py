@@ -32,7 +32,7 @@ from .collect import (
     scalar_summary,
 )
 from .agg import aggregate, to_csv, to_markdown, to_text
-from .tb import EVENTS_GLOB, TfEventError, find_event_files, iter_scalars, summarize
+from .tb import EVENTS_GLOB, ScalarPoint, TfEventError, find_event_files, iter_scalars, summarize
 from .config import CONFIG_NAME, find_project_root, load_config, write_default_config
 from .diff import DiffResult, diff_mapping, diff_snapshots, filter_sections, format_change
 from .doctor import has_failure, run_checks
@@ -745,7 +745,7 @@ def cmd_tb(args: argparse.Namespace) -> int:
     if not files:
         raise LabsnapError(f"{args.path} 下没有 {EVENTS_GLOB} 文件")
 
-    points = []
+    points: list[ScalarPoint] = []
     for path in files:
         try:
             points.extend(iter_scalars(path))
