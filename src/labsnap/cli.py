@@ -32,7 +32,7 @@ from .collect import (
     redact_path,
     scalar_summary,
 )
-from .agg import aggregate, to_csv, to_markdown, to_text
+from .agg import aggregate, filter_rows, to_csv, to_markdown, to_text
 from .tb import EVENTS_GLOB, ScalarPoint, TfEventError, find_event_files, iter_scalars, summarize
 from .config import CONFIG_NAME, find_project_root, load_config, write_default_config
 from .diff import DiffResult, diff_mapping, diff_snapshots, filter_sections, format_change
@@ -748,7 +748,15 @@ def cmd_agg(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    rows = aggregate(snaps)
+    all_rows = aggregate(snaps)
+    rows = all_rows
+    if args.tag:
+        rows = filter_rows(all_rows, args.tag)
+        if not rows:
+            preview = "、".join(row.key for row in all_rows[:8]) or "（没有任何数值指标）"
+            raise LabsnapError(
+                f"没有指标匹配 --tag {' / '.join(args.tag)}。这些快照里有：{preview}"
+            )
     if args.md:
         print(to_markdown(rows))
     elif args.csv:
@@ -953,6 +961,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_agg.add_argument("--last", type=int, default=0, help="取最近 N 个快照")
     p_agg.add_argument("--md", action="store_true", help="输出 Markdown 表")
     p_agg.add_argument("--csv", action="store_true", help="输出 CSV")
+    p_agg.add_argument(
+        "--tag", action="append", default=[], metavar="SUBSTR",
+        help="只聚合名字包含该子串的指标（不区分大小写；可重复，多个是 OR）",
+    )
     p_agg.set_defaults(handler=cmd_agg)
 
     p_tb = sub.add_parser(

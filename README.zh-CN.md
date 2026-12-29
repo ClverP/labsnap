@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.8.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.9.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 26 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 28 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -85,6 +85,7 @@ python -m labsnap prune --force
 # 11. 多种子汇总：均值 ± 标准差（--md / --csv 直接出表）
 python -m labsnap agg --last 3
 python -m labsnap agg --last 3 --md
+python -m labsnap agg --last 3 --tag val   # 只看名字含 val 的指标（可重复，多个是 OR）
 
 # 12. 读 TensorBoard 的 events.out.tfevents（纯标准库，不装 tensorboard）
 python -m labsnap tb runs/exp1
@@ -122,7 +123,7 @@ PYTHONPATH=src python -m labsnap --help
 
 ---
 
-## 真实输出（v0.8.0，本机 RTX 3060 12G）
+## 真实输出（v0.9.0，本机 RTX 3060 12G）
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -236,6 +237,8 @@ $ labsnap agg --last 2 --md
 
 `--md` / `--csv` 直接出论文/表格可用格式；标准差是样本标准差（n-1）；n<2 显示 `-` 而不是 0；某个指标不是每次都有，用实际出现的 n。**只算数，不判断"稳不稳"。**
 
+接入 TensorBoard 后一个快照可能带几十个 tag，用 `--tag 子串` 按指标名过滤（不区分大小写，可重复，多个是 OR）。一个都不匹配时报错并列出已有的指标名，不打印空表。
+
 ### `labsnap tb`
 
 ```
@@ -301,7 +304,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**162 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**173 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -313,7 +316,8 @@ mypy
 - **v0.6（已完成）** `agg`：多种子聚合 mean ± std，`--md` / `--csv` 直接出表
 - **v0.7（已完成）** `tb`：纯标准库读 TensorBoard `events.out.tfevents`（TFRecord + CRC32C + protobuf 标量解码）
 - **v0.8（已完成）** CI 加 lint / 类型检查（ruff + mypy）；`labsnap run` 自动把 TensorBoard 标量（`runs/` / `logs/`）采进快照，并接入 `diff` / `agg` / `rerun`
-- **v0.9（计划）**
+- **v0.9（已完成）** `agg --tag` 子串过滤；`doctor` 增加 TensorBoard 目录 / event 文件计数；修掉一条过期提示（`prune` 早就做了，文案还写着"尚未实现"）
+- **v0.10（计划）**
   - 集成层：HF Trainer / Lightning / LeRobot —— 需装 torch/transformers 才能实测
   - 可选：CLI 英文提示
 

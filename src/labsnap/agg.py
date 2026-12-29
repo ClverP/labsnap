@@ -66,6 +66,18 @@ def aggregate(snaps: Sequence[Snapshot]) -> list[AggRow]:
     return rows
 
 
+def filter_rows(rows: Sequence[AggRow], needles: Sequence[str]) -> list[AggRow]:
+    """按指标名子串过滤（不区分大小写，多个子串是 OR）。
+
+    空 needles 返回原样。接入 TensorBoard 之后一个快照可能有几十个 tag，
+    "只看 val/ 的" 是常见需求 —— 但工具不猜哪个重要，只提供过滤。
+    """
+    wanted = [n.lower() for n in needles if n]
+    if not wanted:
+        return list(rows)
+    return [row for row in rows if any(w in row.key.lower() for w in wanted)]
+
+
 def _num(x: float) -> str:
     return f"{x:.6g}"
 

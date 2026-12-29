@@ -17,6 +17,7 @@ from . import store
 from .collect import _run, commit_status
 from .config import Config
 from .schema import Snapshot
+from .tb import EVENTS_GLOB
 
 # 环境变量白名单里出现这些字样就告警：大概率会把凭据写进快照
 SENSITIVE_MARKERS = ("TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL", "APIKEY", "API_KEY")
@@ -78,6 +79,30 @@ def _recent_snapshots(root: Path, store_dir: str) -> list[tuple[str, Snapshot]]:
     return out
 
 
+def tb_dirs_finding(root: Path, cfg: Config) -> Finding:
+    """TensorBoard 采集目录是否存在、里面有没有 event 文件。
+
+    只报 ok：不用 TensorBoard 的人目录不存在完全正常，这不是错误。
+    但"配了 tb_dirs 却一个 event 都找不到"是常见困惑点，写清楚省得来回猜。
+    """
+    if not cfg.tb_dirs:
+        return Finding("ok", "TensorBoard 目录", "已关闭（[metrics] tb_dirs = []）")
+    parts: list[str] = []
+    total = 0
+    for entry in cfg.tb_dirs:
+        base = Path(entry)
+        if not base.is_absolute():
+            base = Path(root) / base
+        if not base.is_dir():
+            parts.append(f"{entry}/ 不存在")
+            continue
+        count = sum(1 for path in base.rglob(EVENTS_GLOB) if path.is_file())
+        total += count
+        parts.append(f"{entry}/ 有 {count} 个 event 文件")
+    hint = "" if total else "用 TensorBoard 记录时会自动读；没用 TensorBoard 可忽略"
+    return Finding("ok", "TensorBoard 目录", "；".join(parts), hint)
+
+
 def run_checks(root: Path, cfg: Config) -> list[Finding]:
     findings: list[Finding] = []
     has_snapshots = bool(store.list_run_ids(root, cfg.store_dir))
@@ -133,7 +158,10 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
     else:
         findings.append(Finding("ok", "git 仓库", "存在"))
 
-    # 6. 未提交改动 / 中断残留 / commit 锚点
+    # 6. TensorBoard 采集目录（只报信息，不影响结论）
+    findings.append(tb_dirs_finding(root, cfg))
+
+    # 7. 未提交改动 / 中断残留 / commit 锚点
     recent = _recent_snapshots(root, cfg.store_dir)
     if not recent:
         findings.append(Finding("ok", "快照", "还没有快照，先跑一次 labsnap run"))
@@ -149,7 +177,7 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
                 "warn",
                 "中断残留",
                 f"{len(running)} 个快照停在 running（可能是被中断或崩溃的实验）：{preview}",
-                "确认没有进程在跑之后手动删除对应目录；自动清理（prune）尚未实现",
+                "确认没有进程在跑之后用 labsnap prune 清理（默认只列出，加 --force 才删）",
             )
         )
     else:

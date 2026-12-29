@@ -499,6 +499,28 @@ class TestAgg(CliTestBase):
         r = self.cli("agg", "--last", "1", "--md", "--csv")
         self.assertEqual(r.returncode, 2)
 
+    def test_agg_tag_filters_table(self):
+        self._three_seeds()
+        r = self.cli("agg", "--last", "3", "--tag", "val", "--md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| val_acc |", r.stdout)
+        self.assertNotIn("final_loss", r.stdout)
+
+    def test_agg_tag_is_case_insensitive_and_repeatable(self):
+        self._three_seeds()
+        r = self.cli("agg", "--last", "3", "--tag", "VAL", "--tag", "loss", "--md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("| val_acc |", r.stdout)
+        self.assertIn("| final_loss |", r.stdout)
+        self.assertNotIn("| seed |", r.stdout)
+
+    def test_agg_tag_no_match_lists_available_metrics(self):
+        self._three_seeds()
+        r = self.cli("agg", "--last", "1", "--tag", "nothing-here")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("没有指标匹配", r.stderr)
+        self.assertIn("val_acc", r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

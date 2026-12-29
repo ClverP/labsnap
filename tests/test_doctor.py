@@ -100,7 +100,12 @@ class TestChecks(DoctorTestBase):
         self.write_gitignore(".labsnap/\n")
         self.write_config()
         self.add_snapshot("20261214-000000-aaaaaa", status="running")
-        self.assertEqual(_levels(run_checks(self.root, load_config(self.root)))["中断残留"], "warn")
+        findings = run_checks(self.root, load_config(self.root))
+        self.assertEqual(_levels(findings)["中断残留"], "warn")
+        # 提示里必须指向真实存在的命令（design-notes 第 27 条：prune 做了，文案还写着"尚未实现"）
+        hint = next(f.hint for f in findings if f.name == "中断残留")
+        self.assertIn("labsnap prune", hint)
+        self.assertNotIn("尚未实现", hint)
 
     def test_no_orphan_when_all_finished(self):
         self.write_gitignore(".labsnap/\n")
@@ -141,6 +146,39 @@ class TestCommitAnchor(DoctorTestBase):
         self._git("init", "-b", "main")
         self.write_gitignore(".labsnap/\n")
         self.assertTrue(store_is_ignored(self.root, ".labsnap"))
+
+
+class TestTbDirsFinding(DoctorTestBase):
+    def _tb(self):
+        findings = run_checks(self.root, load_config(self.root))
+        return next(f for f in findings if f.name == "TensorBoard 目录")
+
+    def test_missing_dirs_is_info_only(self):
+        self.write_gitignore(".labsnap/\n")
+        self.write_config()
+        f = self._tb()
+        self.assertEqual(f.level, "ok")
+        self.assertIn("runs/ 不存在", f.detail)
+        self.assertIn("logs/ 不存在", f.detail)
+
+    def test_counts_event_files(self):
+        self.write_gitignore(".labsnap/\n")
+        self.write_config()
+        (self.root / "runs" / "exp1").mkdir(parents=True)
+        (self.root / "runs" / "exp1" / "events.out.tfevents.1").write_bytes(b"x")
+        f = self._tb()
+        self.assertEqual(f.level, "ok")
+        self.assertIn("runs/ 有 1 个 event 文件", f.detail)
+        self.assertIn("logs/ 不存在", f.detail)
+
+    def test_disabled_when_tb_dirs_empty(self):
+        self.write_gitignore(".labsnap/\n")
+        self.write_config()
+        with (self.root / "labsnap.toml").open("a", encoding="utf-8") as fh:
+            fh.write("[metrics]\ntb_dirs = []\n")
+        f = self._tb()
+        self.assertEqual(f.level, "ok")
+        self.assertIn("已关闭", f.detail)
 
 
 if __name__ == "__main__":

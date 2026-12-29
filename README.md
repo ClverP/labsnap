@@ -13,9 +13,9 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.8.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.9.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 26 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 28 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -72,7 +72,7 @@ labsnap diff latest 20261214-113018-abb856
 labsnap report -o report.html                              # latest run
 labsnap report latest 20261214-113018-abb856 -o cmp.html   # comparison
 
-# 6. self-check (ignore rules / redaction / sensitive vars / orphans / commit anchors)
+# 6. self-check (ignore rules / redaction / sensitive vars / TensorBoard dirs / orphans / commit anchors)
 labsnap doctor
 
 # 7. export a redacted snapshot to share with your advisor or paste into an issue
@@ -93,6 +93,7 @@ labsnap prune --force
 # 11. seed aggregation: mean ± std table (--md / --csv ready for papers)
 labsnap agg --last 3
 labsnap agg --last 3 --md
+labsnap agg --last 3 --tag val      # only metrics whose name contains "val" (repeatable, OR)
 
 # 12. read scalar metrics from TensorBoard event files (pure stdlib, no tensorboard needed)
 labsnap tb runs/exp1
@@ -132,7 +133,7 @@ When both sources exist, **`metrics.json` wins** on colliding keys and the remai
 
 ---
 
-## Real output (v0.8.0, RTX 3060 12 GB)
+## Real output (v0.9.0, RTX 3060 12 GB)
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -244,6 +245,8 @@ $ labsnap agg --last 2 --md
 
 Sample standard deviation (n−1); `std` prints `-` when n<2 (never `0`); each metric uses the actual n of runs that reported it. **It only counts — it does not judge whether the result is "stable"**; that is your call as the experimenter.
 
+With TensorBoard auto-capture a run can carry dozens of tags, so `--tag SUBSTR` filters rows by metric name (case-insensitive, repeatable = OR). If nothing matches, the error lists the metrics that do exist instead of printing an empty table.
+
 ### `labsnap tb`
 
 ```
@@ -311,7 +314,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **162 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **173 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -323,7 +326,8 @@ Currently **162 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.6 (done)** `agg`: seed aggregation as mean ± std, `--md` / `--csv`
 - **v0.7 (done)** `tb`: pure-stdlib TensorBoard event reader (TFRecord + CRC32C + protobuf scalars)
 - **v0.8 (done)** lint + type-check in CI (ruff + mypy); `labsnap run` auto-captures TensorBoard scalars from `runs/` / `logs/` into the snapshot and feeds `diff` / `agg` / `rerun`
-- **v0.9 (planned)**
+- **v0.9 (done)** `agg --tag` substring filter; `doctor` reports `tb_dirs` / event file counts; fixed a stale doctor hint still claiming `prune` was not implemented
+- **v0.10 (planned)**
   - integrations: HF Trainer / Lightning / LeRobot (needs torch/transformers to test properly)
   - optional: CLI i18n
 

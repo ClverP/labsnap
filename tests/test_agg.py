@@ -10,7 +10,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from labsnap.agg import aggregate, to_csv, to_markdown, to_text  # noqa: E402
+from labsnap.agg import AggRow, aggregate, filter_rows, to_csv, to_markdown, to_text  # noqa: E402
 from labsnap.schema import MetricsInfo, RunInfo, Snapshot  # noqa: E402
 
 
@@ -85,3 +85,32 @@ class TestFormatting(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFilterRows(unittest.TestCase):
+    def _rows(self):
+        return [
+            AggRow(key="val/acc", n=2, mean=0.9, std=0.01, min=0.89, max=0.91),
+            AggRow(key="train/loss", n=2, mean=0.5, std=0.1, min=0.4, max=0.6),
+            AggRow(key="Val/F1", n=1, mean=0.8, std=None, min=0.8, max=0.8),
+        ]
+
+    def test_single_substring(self):
+        keys = [r.key for r in filter_rows(self._rows(), ["val"])]
+        self.assertEqual(keys, ["val/acc", "Val/F1"])
+
+    def test_multiple_needles_are_or(self):
+        keys = [r.key for r in filter_rows(self._rows(), ["loss", "F1"])]
+        self.assertEqual(keys, ["train/loss", "Val/F1"])
+
+    def test_no_match_returns_empty(self):
+        self.assertEqual(filter_rows(self._rows(), ["nothing"]), [])
+
+    def test_empty_needles_keeps_all(self):
+        self.assertEqual(len(filter_rows(self._rows(), [])), 3)
+        self.assertEqual(len(filter_rows(self._rows(), [""])), 3)
+
+    def test_does_not_mutate_input(self):
+        rows = self._rows()
+        filter_rows(rows, ["val"])
+        self.assertEqual(len(rows), 3)
