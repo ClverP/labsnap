@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from .diff import DiffResult, Section, format_value
-from .schema import Snapshot
+from .schema import Snapshot, effective_metrics
 
 _CSS = """
 :root {
@@ -114,14 +114,23 @@ def _section_table(section: Section, with_delta: bool) -> str:
 
 
 def _single_metrics_table(snap: Snapshot) -> str:
-    items = _flatten_metrics(snap.metrics.data)
+    # 必须走 effective_metrics：只用 TensorBoard 标量的运行没有 metrics.json，
+    # 直接读 snap.metrics.data 会让单次报告显示"没有写 metrics.json"并且不显示任何数字。
+    items = _flatten_metrics(effective_metrics(snap))
     if not items:
-        return '<div class="empty">这次运行没有写 metrics.json</div>'
+        return '<div class="empty">这次运行没有记录到指标（既没有 metrics.json，也没有 TensorBoard 标量）</div>'
     rows = "".join(
         f"<tr><td class='mono'>{_e(k)}</td><td class='num'>{_e(v)}</td></tr>"
         for k, v in items
     )
-    return f"<table><tr><th>指标</th><th style='text-align:right'>值</th></tr>{rows}</table>"
+    table = f"<table><tr><th>指标</th><th style='text-align:right'>值</th></tr>{rows}</table>"
+    if snap.tb.scalars:
+        if snap.metrics.data:
+            note = "含 TensorBoard 标量：同名键以 metrics.json 为准，其余取各 tag 的最后值"
+        else:
+            note = "指标来自 TensorBoard 标量（本次运行没有写 metrics.json）"
+        table += f'<div class="empty">{_e(note)}</div>'
+    return table
 
 
 def _flatten_metrics(data: dict[str, Any]) -> list[tuple[str, Any]]:

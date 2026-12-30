@@ -13,9 +13,9 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.9.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.9.1**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 28 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 29 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -133,7 +133,7 @@ When both sources exist, **`metrics.json` wins** on colliding keys and the remai
 
 ---
 
-## Real output (v0.9.0, RTX 3060 12 GB)
+## Real output (v0.9.1, RTX 3060 12 GB)
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -314,7 +314,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **173 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **177 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -327,6 +327,7 @@ Currently **173 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.7 (done)** `tb`: pure-stdlib TensorBoard event reader (TFRecord + CRC32C + protobuf scalars)
 - **v0.8 (done)** lint + type-check in CI (ruff + mypy); `labsnap run` auto-captures TensorBoard scalars from `runs/` / `logs/` into the snapshot and feeds `diff` / `agg` / `rerun`
 - **v0.9 (done)** `agg --tag` substring filter; `doctor` reports `tb_dirs` / event file counts; fixed a stale doctor hint still claiming `prune` was not implemented
+- **v0.9.1 (done)** single-run HTML report now uses the merged metrics view, so TensorBoard-only runs show their scalars with a source note instead of an empty report
 - **v0.10 (planned)**
   - integrations: HF Trainer / Lightning / LeRobot (needs torch/transformers to test properly)
   - optional: CLI i18n
