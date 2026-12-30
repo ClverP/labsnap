@@ -4,5 +4,8 @@
 存成可直接读、可 diff、可进 git 的 JSON 快照。零服务端、零运行时依赖。
 """
 
-__version__ = "0.9.1"
-__all__ = ["__version__"]
+__version__ = "0.10.0"
+
+from .metrics import write_metrics  # noqa: E402
+
+__all__ = ["__version__", "write_metrics"]

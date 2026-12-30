@@ -43,6 +43,9 @@
 | 27 | 2026-12-29 | 功能做了，doctor 提示还写着"prune 尚未实现" | 维护坑 |
 | 28 | 2026-12-29 | 为什么不默认裁剪 agg 的指标，而是加 `--tag` | 产品判断 |
 | 29 | 2026-12-30 | 加了 `effective_metrics`，`report` 单次路径还直接读 metrics.data | 真 bug |
+| 30 | 2026-12-30 | 回调只写 metrics.json，不自己写快照、不接管训练 | 架构取舍 |
+| 31 | 2026-12-30 | HF 回调过滤 `learning_rate`，Lightning 不过滤 | 约定 |
+| 32 | 2026-12-30 | 零依赖环境怎么测集成层（基类降级 + 纯函数 + 真实验证另做）| 测试策略 |
 
 ---
 
@@ -648,6 +651,66 @@ v0.8 让 `labsnap run` 自动采 TensorBoard 标量，并把 `diff` / `agg` / `r
 
 **面试怎么讲**
 > "新加了一个合并指标的函数之后，我把五个命令都改了，唯独报告的单次生成路径漏了 —— 因为它直接读原始字段，而我的报告测试里快照永远带 metrics.json，从来没跑过只有 TensorBoard 标量的情况。后来对着 grep 结果一个个分'该不该改'，发现它其实必须改：否则同一个实验在 show 里有数字、在报告里说没有指标。修完补了三种来源组合的断言，并把空文案改准。批量替换数据访问入口时，'这个调用点要不要改'的清单必须来自数据类型语义，而不是来自命令名。"
+
+
+## 30. 回调只写 metrics.json，不自己写快照、不接管训练
+
+**选项**
+- A：回调直接构造 Snapshot 写进 `.labsnap/` —— "集成"得更彻底，不用套 `labsnap run`。
+- B：回调只调 `write_metrics()` 写 `metrics.json`；快照仍由 `labsnap run` 统一创建。
+
+**决定：B。**
+- 快照需要的东西只有外层 `labsnap run` 知道：完整命令行、git commit/未提交改动、Python 与包版本、硬件、stdout 日志、耗时。回调在训练循环内部，这些它都拿不到，或者只能猜。
+- 两个地方写快照就会出现两套字段口径和两套 id 分配，`ls` 里会出现两种来源的快照 —— 这正是 labsnap 想避免的"同一件事两种记录"。
+- 不套 `labsnap run` 时回调至少还能产出 `metrics.json`（人手动跑脚本也有用）。
+
+**代价**
+必须用 `labsnap run -- python train.py` 包一层，回调写的 `metrics.json` 才会进快照。README 里把 3 行接入示例放在 `labsnap run` 的语境里写清楚。
+
+**面试怎么讲**
+> "做框架集成时我没让回调去写快照 —— 快照里最关键的是'这次跑的命令、当时的 git 状态、环境和硬件'，这些只有最外层的 run 包装器知道。回调只负责把训练循环里的数字写成 metrics.json，由外层统一采集、统一分配 id。职责分清楚，字段只有一个来源。"
+
+---
+
+## 31. HF 回调过滤 `learning_rate`，Lightning 不过滤
+
+**背景**
+HF Trainer 的 `state.log_history` 每个 step 都自动塞 `learning_rate`、`epoch` 等值 —— 不是用户想记的，是框架默认的日志。Lightning 的 `trainer.callback_metrics` 只包含用户显式 `self.log()` 的键。
+
+**决定**
+- HF：过滤掉 `learning_rate`（按 design-notes 第 12 条的约定：学习率是**输入**，不是跑出来的测量结果；不过滤的话 `diff` 会显示 `learning_rate 0.001 变 0.00025 (-75%)` 这种"指标变化"）。
+- Lightning：不过滤 —— `callback_metrics` 是作者显式选择记的东西，工具不替他判断。
+- 想跟踪 lr 曲线的人用 TensorBoard（`tb_dirs` 那条路不经过这个过滤，能拿到每个 step 的值）。
+
+**代价**
+规则不对称，看代码的人会问"为什么这边过滤那边不过滤"——答案写在两个模块的 docstring 和这里。HF 用户如果真想把这个值放进 metrics.json，得自己写。
+
+**面试怎么讲**
+> "框架在不同地方给我的'默认数据'性质不一样：HF 的 log_history 是框架自动塞的，里面混着超参；Lightning 的 callback_metrics 是作者显式 log 的。我对自动塞的按约定过滤（输入不进指标），对显式记的不动 —— 免得替用户做判断。"
+
+---
+
+## 32. 零依赖环境怎么测集成层（基类降级 + 纯函数 + 真实验证另做）
+
+**背景**
+CI 里没有 torch / transformers / lightning（`labsnap` 的核心承诺是零依赖）。集成模块要 `class LabsnapCallback(TrainerCallback)`，一 import 就会因缺框架而失败 —— 那样 CI 测不了它，测试会变成"本机才跑得起来的东西"。
+
+**决定**
+- 基类降级：`try: from transformers import TrainerCallback as _Base except ImportError: _Base = object`；Lightning 用 `importlib` 依次尝试 `lightning.pytorch` / `pytorch_lightning`，都没有就 `object`。装了框架就是真子类，没装也能 import。
+- 提取逻辑做成**纯函数**（`metrics_from_log_history` / `metrics_from_state` / `metrics_from_trainer`），回调方法只是"取数 → `write_metrics` → 异常降级为 stderr 告警"。
+- 单元测试用 `SimpleNamespace` 假 state/trainer 和假张量（`.item()` 返回值的类 / `.item()` 抛 `ValueError` 模拟高维张量）驱动纯函数与回调，21 个用例在无框架环境全绿。
+- 真实验证另做：临时 venv 装 CPU 版 torch 2.16 + transformers 5.27 + lightning 2.6，用本地构造的小模型跑真实 `Trainer` / `L.Trainer`，再套 `labsnap run` 看快照里有没有数。
+
+**验证时踩到的版本差异**
+- transformers 5.x 的 `TrainingArguments` 参数是 `eval_strategy`（4.x 是 `evaluation_strategy`）—— 集成层不碰这些参数，但 README 示例/验证脚本要以实际版本为准。
+- 没开 `load_best_model_at_end` 时 `state.best_metric` 是 `None` —— 代码里必须"有才写"，不能假设它存在。
+- Hugging Face Hub 在这台机器上不可达 → 验证脚本全程 `HF_HUB_OFFLINE=1`，用 `BertConfig(...)` 随机初始化 + `torch.utils.data.Dataset`，**不下载任何权重**。
+
+**代价**
+mypy 看不到真实基类（基类是 `Any`），框架版本升级的兼容性只能靠真实验证兜；`object` 基类在没装框架的情况下 `super().__init__` 需要 try/except（有的版本基类 `__init__` 不接受无参）。
+
+**面试怎么讲**
+> "CI 里不装 torch，怎么测一个继承 TrainerCallback 的类？我把基类在 ImportError 时降级成 object，把提取逻辑抽成纯函数，单测用假对象驱动，回调只负责写文件并把写失败吞成告警。真实框架另开一个 venv 跑端到端。验证时就碰上 transformers 5 改了参数名、best_metric 默认是 None —— 这些只有真的把框架装起来跑一遍才会知道。"
 
 ---
 

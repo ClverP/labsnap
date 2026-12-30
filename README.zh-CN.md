@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.9.1**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.10.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 29 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 32 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -121,9 +121,58 @@ PYTHONPATH=src python -m labsnap --help
 
 两种指标都有时，**同名键以 metrics.json 为准**（作者显式写下的比日志里顺手记的可信），其余 TensorBoard tag 作为补充（见 design-notes 第 25 条）。`diff` / `agg` / `rerun` / `ls` / `show` 都看合并后的结果。
 
+### 框架集成（可选）
+
+核心零依赖。集成放在 `labsnap.integrations` 里，只有你显式 import 时才会碰框架。
+
+**自己的训练循环里直接写**（任意框架，不用装额外依赖）：
+
+```python
+from labsnap import write_metrics
+write_metrics(val_acc=0.91, final_loss=0.12)   # 原子写、键排序、类型校验
+```
+
+**HuggingFace Trainer**（`pip install "labsnap[hf]"`）：
+
+```python
+from labsnap.integrations.hf import LabsnapCallback
+trainer.add_callback(LabsnapCallback())
+trainer.train()
+```
+
+记录 `trainer.state.log_history` 里**所有数值键的最后一次值**（`loss`、`grad_norm`、`train_loss`、
+`train_runtime`、`eval_loss` 等），有 `best_metric` 时也记上。
+`learning_rate` 特意跳过 —— 它是输入不是测量结果（见 design-notes 第 12、31 条）。
+已在 torch 2.16（CPU）+ transformers 5.27 上端到端验证：
+
+```
+[labsnap] OK  exit=0  9.3s  run 20261230-124134-030dd9
+          metrics  epoch=1, eval_loss=0.692777, eval_runtime=0.0032, grad_norm=0.391525
+```
+
+**PyTorch Lightning**（`pip install "labsnap[lightning]"`）：
+
+```python
+from labsnap.integrations.lightning import LabsnapCallback
+trainer = L.Trainer(callbacks=[LabsnapCallback()])
+trainer.fit(model)
+```
+
+记录 `trainer.callback_metrics` 里所有实数值（0 维张量会 `.item()`）加 `global_step`。
+已在 lightning 2.6（CPU）上端到端验证：
+
+```
+[labsnap] OK  exit=0  8.8s  run 20261230-124204-17fdd2
+          metrics  global_step=8, train_loss=0.770599
+```
+
+两个回调都在训练结束时写 `metrics.json`（`LabsnapCallback(path=...)` 可改路径）；写失败只在
+stderr 告警、**不会让训练在最后一步崩掉**。用 HF 且开了 TensorBoard 日志的话根本不需要回调 ——
+`labsnap run` 会直接读标量。LeRobot 没做集成：它要装一大套依赖和真实机器人数据集才能诚实验证。
+
 ---
 
-## 真实输出（v0.9.1，本机 RTX 3060 12G）
+## 真实输出（v0.10.0，本机 RTX 3060 12G）
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -304,7 +353,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**177 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**198 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -318,8 +367,10 @@ mypy
 - **v0.8（已完成）** CI 加 lint / 类型检查（ruff + mypy）；`labsnap run` 自动把 TensorBoard 标量（`runs/` / `logs/`）采进快照，并接入 `diff` / `agg` / `rerun`
 - **v0.9（已完成）** `agg --tag` 子串过滤；`doctor` 增加 TensorBoard 目录 / event 文件计数；修掉一条过期提示（`prune` 早就做了，文案还写着"尚未实现"）
 - **v0.9.1（已完成）** 单次 HTML 报告改用合并后的指标视图：只有 TensorBoard 标量的运行会显示数字并注明来源，不再显示空报告
-- **v0.10（计划）**
-  - 集成层：HF Trainer / Lightning / LeRobot —— 需装 torch/transformers 才能实测
+- **v0.10（已完成）** `write_metrics()`；`labsnap.integrations.hf.LabsnapCallback`（HF Trainer）与
+  `labsnap.integrations.lightning.LabsnapCallback`，在 CPU 上用 torch 2.16 + transformers 5.27 + lightning 2.6 端到端验证
+- **v0.11（计划）**
+  - 可选：LeRobot 或其他框架回调（未做：需装重依赖 + 真实数据集才能诚实验证）
   - 可选：CLI 英文提示
 
 ## 已知限制
@@ -336,6 +387,8 @@ mypy
 - `export` 只导结构化上下文，日志需要自己决定是否另发
 - `verify` 只做静态检查，不验证"重跑出来的数值是否与记录一致"（那是 `rerun` 的事）
 - CLI 输出目前是中文提示（英文提示待做）
+- 集成只在 CPU + 本地小模型上验证过（torch 2.16+cpu、transformers 5.27、lightning 2.6）；GPU 和旧版本框架未验证
+- 没有 LeRobot 集成（需要大依赖 + 真实机器人数据集才能诚实测试）
 
 ## License
 

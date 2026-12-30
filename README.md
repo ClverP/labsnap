@@ -13,9 +13,9 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.9.1**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.10.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 29 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 32 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -131,9 +131,61 @@ A missing `metrics.json` is fine — labsnap simply records no metrics and never
 
 When both sources exist, **`metrics.json` wins** on colliding keys and the remaining TensorBoard tags are added as a fallback (design-notes #25). `diff`, `agg`, `rerun`, `ls` and `show` all see this merged view.
 
+### Framework integrations (optional)
+
+The core has zero dependencies. Framework hooks live in `labsnap.integrations` and import
+the framework only when you use them.
+
+**From your own loop** (any framework, no extras):
+
+```python
+from labsnap import write_metrics
+write_metrics(val_acc=0.91, final_loss=0.12)   # atomic write, sorted keys, type-checked
+```
+
+**HuggingFace Trainer** (`pip install "labsnap[hf]"`):
+
+```python
+from labsnap.integrations.hf import LabsnapCallback
+trainer.add_callback(LabsnapCallback())
+trainer.train()
+```
+
+Records the **last numeric value of every key** in `trainer.state.log_history`
+(`loss`, `grad_norm`, `train_loss`, `train_runtime`, `eval_loss`, …) plus `best_metric`
+when present. `learning_rate` is deliberately skipped — it is an input, not a measurement
+(design-notes #12, #31). Verified end to end on torch 2.16 (CPU) + transformers 5.27:
+
+```
+[labsnap] OK  exit=0  9.3s  run 20261230-124134-030dd9
+          metrics  epoch=1, eval_loss=0.692777, eval_runtime=0.0032, grad_norm=0.391525
+```
+
+**PyTorch Lightning** (`pip install "labsnap[lightning]"`):
+
+```python
+from labsnap.integrations.lightning import LabsnapCallback
+trainer = L.Trainer(callbacks=[LabsnapCallback()])
+trainer.fit(model)
+```
+
+Records every scalar in `trainer.callback_metrics` (0-dim tensors are `.item()`-ed) plus
+`global_step`. Verified end to end on lightning 2.6 (CPU):
+
+```
+[labsnap] OK  exit=0  8.8s  run 20261230-124204-17fdd2
+          metrics  global_step=8, train_loss=0.770599
+```
+
+Both callbacks write `metrics.json` when training ends (`LabsnapCallback(path=...)` to change
+the location); if the write fails they warn on stderr and never crash training. If you use HF
+with TensorBoard logging you don't need the callback at all — `labsnap run` picks the scalars
+up directly. LeRobot is not integrated: it needs a heavy install and a real dataset to verify
+honestly.
+
 ---
 
-## Real output (v0.9.1, RTX 3060 12 GB)
+## Real output (v0.10.0, RTX 3060 12 GB)
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -314,7 +366,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **177 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **198 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -328,8 +380,10 @@ Currently **177 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.8 (done)** lint + type-check in CI (ruff + mypy); `labsnap run` auto-captures TensorBoard scalars from `runs/` / `logs/` into the snapshot and feeds `diff` / `agg` / `rerun`
 - **v0.9 (done)** `agg --tag` substring filter; `doctor` reports `tb_dirs` / event file counts; fixed a stale doctor hint still claiming `prune` was not implemented
 - **v0.9.1 (done)** single-run HTML report now uses the merged metrics view, so TensorBoard-only runs show their scalars with a source note instead of an empty report
-- **v0.10 (planned)**
-  - integrations: HF Trainer / Lightning / LeRobot (needs torch/transformers to test properly)
+- **v0.10 (done)** `write_metrics()` helper; `labsnap.integrations.hf.LabsnapCallback` (HF Trainer) and
+  `labsnap.integrations.lightning.LabsnapCallback`, verified end to end on CPU with torch 2.16 + transformers 5.27 + lightning 2.6
+- **v0.11 (planned)**
+  - optional: LeRobot or other framework callbacks (not done: needs a heavy install and a real dataset to verify)
   - optional: CLI i18n
 
 ## Known limitations
@@ -345,6 +399,9 @@ Currently **177 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - `agg` computes mean/std/min/max only; no significance testing
 - `export` covers the structured context only; logs are up to you
 - CLI messages are currently Chinese-only (i18n is on the list)
+- Integrations are verified on CPU with tiny locally-built models (torch 2.16+cpu, transformers 5.27, lightning 2.6);
+  GPU runs and older framework versions were not exercised
+- No LeRobot integration (would need a large install and a real robotics dataset to test honestly)
 
 ## License
 
