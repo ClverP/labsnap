@@ -119,6 +119,27 @@ class TestRun(CliTestBase):
         snap = self.latest_snapshot()
         self.assertEqual(snap["metrics"]["data"], {})
 
+    def test_stale_metrics_from_previous_run_not_reused(self):
+        # 第一次正常写出 metrics.json
+        first = self.cli("run", "--", sys.executable, "-c",
+                         "import json; json.dump({'val_acc': 0.91}, open('metrics.json','w'))")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        # 第二次在写指标之前就崩溃：上一次留下的 metrics.json 不能被算到这次头上
+        second = self.cli("run", "--", sys.executable, "-c", "import sys; sys.exit(1)")
+        self.assertEqual(second.returncode, 1)
+        snap = self.latest_snapshot()
+        self.assertEqual(snap["run"]["status"], "failed")
+        self.assertEqual(snap["metrics"]["data"], {})
+        self.assertIn("上次运行留下", second.stdout)
+
+    def test_metrics_rewritten_each_run_are_used(self):
+        self.cli("run", "--", sys.executable, "-c",
+                 "import json; json.dump({'val_acc': 0.5}, open('metrics.json','w'))")
+        self.cli("run", "--", sys.executable, "-c",
+                 "import json; json.dump({'val_acc': 0.9}, open('metrics.json','w'))")
+        snap = self.latest_snapshot()
+        self.assertEqual(snap["metrics"]["data"], {"val_acc": 0.9})
+
     def test_hardware_collected(self):
         self.cli("run", "--", sys.executable, "-c", "pass")
         snap = self.latest_snapshot()

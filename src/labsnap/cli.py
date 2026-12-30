@@ -29,6 +29,7 @@ from .collect import (
     collect_metrics,
     collect_tb,
     commit_status,
+    metrics_file_path,
     redact_path,
     scalar_summary,
 )
@@ -206,7 +207,7 @@ def _run_and_record(
         snap.run.ended_at = store.iso(store.utc_now())
         snap.run.exit_code = exit_code
         snap.run.status = "success" if exit_code == 0 else "failed"
-        snap.metrics = collect_metrics(cwd, cfg)
+        snap.metrics = collect_metrics(cwd, cfg, since_epoch=start_epoch)
         snap.tb = collect_tb(cwd, root, cfg, start_epoch)
         store.save_snapshot(root, cfg.store_dir, snap)
 
@@ -216,7 +217,14 @@ def _run_and_record(
     if metrics_view:
         print(f"          metrics  {scalar_summary(metrics_view, limit=6)}")
     else:
-        print(f"          没有读到 {cfg.metrics_path}（脚本没写指标，正常）")
+        hint = "（脚本没写指标，正常）"
+        try:
+            mpath = metrics_file_path(cwd, cfg)
+            if mpath.is_file() and mpath.stat().st_mtime < start_epoch:
+                hint = f"（cwd 里的 {cfg.metrics_path} 是上次运行留下的，未记入本次快照）"
+        except OSError:
+            pass
+        print(f"          没有读到 {cfg.metrics_path}{hint}")
     if snap.tb.files or snap.tb.skipped:
         skipped_note = f"，跳过 {len(snap.tb.skipped)} 个文件" if snap.tb.skipped else ""
         print(f"          tb       {len(snap.tb.files)} 个 event 文件，"

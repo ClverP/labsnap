@@ -147,6 +147,32 @@ class TestCollectTb(TbCollectTestBase):
         self.assertNotIn(str(self.root), tb.files[0])
 
 
+class TestMetricsWindow(TbCollectTestBase):
+    """和 TensorBoard 采集同一条规则：mtime 早于启动的 metrics.json 不算本次的。"""
+
+    def _write_metrics(self, value: float, mtime: float | None = None) -> Path:
+        path = self.root / "metrics.json"
+        path.write_text(json.dumps({"val_acc": value}), encoding="utf-8")
+        if mtime is not None:
+            os.utime(path, (mtime, mtime))
+        return path
+
+    def test_stale_file_ignored_when_since_given(self):
+        self._write_metrics(0.5, mtime=time.time() - 3600)
+        info = collect.collect_metrics(self.root, self.cfg, since_epoch=time.time())
+        self.assertEqual(info.data, {})
+
+    def test_fresh_file_read_when_since_given(self):
+        self._write_metrics(0.9, mtime=time.time())
+        info = collect.collect_metrics(self.root, self.cfg, since_epoch=time.time() - 60)
+        self.assertEqual(info.data, {"val_acc": 0.9})
+
+    def test_without_since_keeps_old_behaviour(self):
+        self._write_metrics(0.5, mtime=time.time() - 3600)
+        info = collect.collect_metrics(self.root, self.cfg)
+        self.assertEqual(info.data, {"val_acc": 0.5})
+
+
 class TestEffectiveMetrics(unittest.TestCase):
     def test_tb_last_values_are_used(self):
         snap = Snapshot()

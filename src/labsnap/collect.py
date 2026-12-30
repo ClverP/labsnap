@@ -246,14 +246,31 @@ def collect_config(root: Path, cfg: Config) -> ConfigInfo:
     return info
 
 
-def collect_metrics(cwd: Path, cfg: Config) -> MetricsInfo:
-    """读 cwd 下的 metrics.json。文件不存在是正常情况（不是所有脚本都写指标）。"""
-    info = MetricsInfo()
+def metrics_file_path(cwd: Path, cfg: Config) -> Path:
+    """metrics.json 的实际路径（相对执行目录或绝对路径）。"""
     path = Path(cfg.metrics_path)
     if not path.is_absolute():
         path = Path(cwd) / path
+    return path
+
+
+def collect_metrics(cwd: Path, cfg: Config, *, since_epoch: float | None = None) -> MetricsInfo:
+    """读 cwd 下的 metrics.json。文件不存在是正常情况（不是所有脚本都写指标）。
+
+    `since_epoch` 给出时只认 mtime >= 它的文件：上一次运行残留的 metrics.json
+    不能算到这一次头上 —— 否则一次还没走到写指标就崩溃的运行，会继承上次的数字
+    （和 TensorBoard 采集同一条规则，见 design-notes 第 24 条）。
+    """
+    info = MetricsInfo()
+    path = metrics_file_path(cwd, cfg)
     if not path.is_file():
         return info
+    if since_epoch is not None:
+        try:
+            if path.stat().st_mtime < since_epoch:
+                return info
+        except OSError:
+            return info
     try:
         with path.open("r", encoding="utf-8") as f:
             data = json.load(f)

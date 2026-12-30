@@ -13,9 +13,9 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.10.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.10.1**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 32 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 33 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -124,6 +124,7 @@ Before exiting, your training script writes its final metrics to `metrics.json` 
 ```
 
 A missing `metrics.json` is fine — labsnap simply records no metrics and never errors.
+A `metrics.json` left over from a previous run (mtime earlier than this run's start) is ignored:/na run that crashed before writing metrics cannot inherit the last run's numbers (design-notes #33).
 
 **Only put measurements you learned after the run in there.** `seed` / learning rate / model name are *inputs*: they belong in the command line, `labsnap.toml` or a git diff. If you put `seed` into `metrics.json`, `diff` will print noise like `seed 123 → 2026 (+1547%)` (design-notes #12).
 
@@ -185,7 +186,7 @@ honestly.
 
 ---
 
-## Real output (v0.10.0, RTX 3060 12 GB)
+## Real output (v0.10.1, RTX 3060 12 GB)
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -366,7 +367,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **198 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **203 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -382,6 +383,7 @@ Currently **198 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.9.1 (done)** single-run HTML report now uses the merged metrics view, so TensorBoard-only runs show their scalars with a source note instead of an empty report
 - **v0.10 (done)** `write_metrics()` helper; `labsnap.integrations.hf.LabsnapCallback` (HF Trainer) and
   `labsnap.integrations.lightning.LabsnapCallback`, verified end to end on CPU with torch 2.16 + transformers 5.27 + lightning 2.6
+- **v0.10.1 (done)** a stale `metrics.json` from a previous run is no longer attributed to a run that did not write one
 - **v0.11 (planned)**
   - optional: LeRobot or other framework callbacks (not done: needs a heavy install and a real dataset to verify)
   - optional: CLI i18n

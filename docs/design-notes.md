@@ -46,6 +46,7 @@
 | 30 | 2026-12-30 | 回调只写 metrics.json，不自己写快照、不接管训练 | 架构取舍 |
 | 31 | 2026-12-30 | HF 回调过滤 `learning_rate`，Lightning 不过滤 | 约定 |
 | 32 | 2026-12-30 | 零依赖环境怎么测集成层（基类降级 + 纯函数 + 真实验证另做）| 测试策略 |
+| 33 | 2026-12-30 | 失败的运行继承了上一次残留的 metrics.json | 真 bug |
 
 ---
 
@@ -711,6 +712,27 @@ mypy 看不到真实基类（基类是 `Any`），框架版本升级的兼容性
 
 **面试怎么讲**
 > "CI 里不装 torch，怎么测一个继承 TrainerCallback 的类？我把基类在 ImportError 时降级成 object，把提取逻辑抽成纯函数，单测用假对象驱动，回调只负责写文件并把写失败吞成告警。真实框架另开一个 venv 跑端到端。验证时就碰上 transformers 5 改了参数名、best_metric 默认是 None —— 这些只有真的把框架装起来跑一遍才会知道。"
+
+
+## 33. 失败的运行继承了上一次残留的 metrics.json
+
+**现象**
+发完 v0.10.0，用 `pip install` 的安装版在 HF 环境里复验时，一次运行因为 `ModuleNotFoundError`（venv 里旧版没升级）退出码 1，`labsnap run` 却照常打印了 `metrics  epoch=1, eval_loss=0.692969, …` —— 那些数字是**上一次成功运行**留在 cwd 里的 `metrics.json`。用最小复现确认：第一次写 `{"val_acc": 0.91}` 成功，第二次 `sys.exit(1)` 什么都不写，第二次快照里 `metrics: {"val_acc": 0.91}`。
+
+**原因**
+`collect_metrics(cwd, cfg)` 只判断 `metrics.json` 是否存在，不看它是谁写的。TensorBoard 采集（v0.8）用了 mtime >= 启动时刻的窗口，`metrics.json` 这条老路径没跟上 —— 同样的"旧文件被当成这次产出"问题，在 tb 那边踩过一次（第 24 条），换了个数据源又踩一次。
+
+**决定**
+- `collect_metrics(..., since_epoch=...)`：只认 `mtime >= since_epoch` 的文件；不传时保持旧行为（单测/直接调用不受影响）。
+- `_run_and_record` 把启动时刻传进去（`run` 与 `rerun` 共用，一起修好）。
+- 没有指标但 cwd 里有更早的 `metrics.json` 时，打印明确提示："cwd 里的 metrics.json 是上次运行留下的，未记入本次快照"。
+- 补 5 个测试：`collect_metrics` 的窗口（旧文件忽略 / 新文件读取 / 不传 since 兼容）+ CLI 端到端（失败不继承旧指标、正常重写指标照常生效）。
+
+**代价**
+和 tb 同款取舍：文件系统 mtime 必须可靠（NTFS/ext4/APFS 没问题）；如果某个脚本故意保留旧 `metrics.json` 不重写来"复用"指标，会被当成没有指标。工具选择了"宁可漏记，不可错记"。
+
+**面试怎么讲**
+> "给 TensorBoard 采集加 mtime 过滤时修过一次'旧文件被当成这次产出'。结果做框架集成后复验时，一次崩溃的运行打印出了上次的指标 —— 同样的逻辑问题在老的 metrics.json 读取路径上又出现了一次，因为那次只改了新数据源。修法是把这个判据做成 collect_metrics 的参数、run 和 rerun 一起传启动时刻，并且在检测到'有文件但更旧'时给出明确提示，而不是静默当没有。漏洞往往不在新代码里，在你改了规则却忘了统一到所有旧入口。"
 
 ---
 

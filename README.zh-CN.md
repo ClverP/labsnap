@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.10.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.10.1**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 32 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 33 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -114,6 +114,7 @@ PYTHONPATH=src python -m labsnap --help
 ```
 
 脚本没写这个文件也完全正常 —— labsnap 只是不记指标，不会报错。
+上一次运行残留的 `metrics.json`（mtime 早于本次启动）不会被算到这次头上：还没写指标就崩溃的运行，不能继承上次的数字（见 design-notes 第 33 条）。
 
 **只放"跑完才知道的测量结果"。** `seed` / 学习率 / 模型名属于**输入**，它们应该在命令行、`labsnap.toml` 或 git diff 里。把 `seed` 塞进 metrics.json，`diff` 会给你输出 `seed 123 变 2026 (+1547%)` 这种噪声（见 design-notes 第 12 条）。
 
@@ -172,7 +173,7 @@ stderr 告警、**不会让训练在最后一步崩掉**。用 HF 且开了 Tens
 
 ---
 
-## 真实输出（v0.10.0，本机 RTX 3060 12G）
+## 真实输出（v0.10.1，本机 RTX 3060 12G）
 
 ![labsnap terminal](docs/screenshot-terminal.png)
 
@@ -353,7 +354,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**198 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**203 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -369,6 +370,7 @@ mypy
 - **v0.9.1（已完成）** 单次 HTML 报告改用合并后的指标视图：只有 TensorBoard 标量的运行会显示数字并注明来源，不再显示空报告
 - **v0.10（已完成）** `write_metrics()`；`labsnap.integrations.hf.LabsnapCallback`（HF Trainer）与
   `labsnap.integrations.lightning.LabsnapCallback`，在 CPU 上用 torch 2.16 + transformers 5.27 + lightning 2.6 端到端验证
+- **v0.10.1（已完成）** 上次运行残留的 `metrics.json` 不再被算到没写指标的运行头上
 - **v0.11（计划）**
   - 可选：LeRobot 或其他框架回调（未做：需装重依赖 + 真实数据集才能诚实验证）
   - 可选：CLI 英文提示
