@@ -170,10 +170,16 @@ class TestEnglishCli(unittest.TestCase):
         self.assertTrue(prefix_ls.stdout)
 
     def test_diff_agg_rerun_prune_export_report_verify_doctor(self):
-        self.assertEqual(self._run_once(0.8).returncode, 0)
-        self.assertEqual(self._run_once(0.9).returncode, 0)
+        r1 = self._run_once(0.8)
+        r2 = self._run_once(0.9)
+        self.assertEqual(r1.returncode, 0)
+        self.assertEqual(r2.returncode, 0)
+        # 两次运行可能落在同一秒，目录名的随机 hex 后缀顺序不保证时间顺序；
+        # 显式取每次运行的 run id 传给 diff A B，避免依赖同秒排序运气。
+        id1 = re.search(r"run (\d{8}-\d{6}-[0-9a-f]{6})", r1.stdout).group(1)
+        id2 = re.search(r"run (\d{8}-\d{6}-[0-9a-f]{6})", r2.stdout).group(1)
 
-        diff = self.cli("diff", "--lang", "en")
+        diff = self.cli("diff", id1, id2, "--lang", "en")
         self.assertEqual(diff.returncode, 0, diff.stderr)
         self.assertIn("Metrics", diff.stdout)
         self.assertIn("0.8 -> 0.9", diff.stdout)
