@@ -47,6 +47,7 @@
 | 31 | 2026-12-30 | HF 回调过滤 `learning_rate`，Lightning 不过滤 | 约定 |
 | 32 | 2026-12-30 | 零依赖环境怎么测集成层（基类降级 + 纯函数 + 真实验证另做）| 测试策略 |
 | 33 | 2026-12-30 | 失败的运行继承了上一次残留的 metrics.json | 真 bug |
+| 34 | 2026-12-31 | CLI 双语：为什么用 `t(中, 英)` 内联，而不是 key 字典表 | 架构取舍 |
 
 ---
 
@@ -736,6 +737,39 @@ mypy 看不到真实基类（基类是 `Any`），框架版本升级的兼容性
 
 ---
 
+## 34. CLI 双语：为什么用 `t(中, 英)` 内联，而不是 key 字典表
+
+**现象**
+README 是英文主版、PyPI 面向全球，但 CLI 输出从 v0.1 起全是中文。README 里那句 "CLI messages are currently in Chinese-only" 挂了好几个版本，等于承认国际用户装上以后看不懂工具说什么。
+
+**原因**
+做 i18n 常见两条路：
+1. **key 字典表**（`t("err.no_cmd")` + 两份 JSON）：key 和文案分离，改文案要跳两个文件；漏加 key 运行时才发现；几百条中文错误串搬过去极易漏。
+2. **内联双参数**（`t("没有要执行的命令", "no command given")`）：两种语言就摆在调用点旁边。
+
+另外三个现实约束：
+- 已有 203 个测试断言中文文案（`assertIn("没有要执行的命令", ...)`），直接默认英文会把老用户脚本和测试一起掀翻。
+- `diff` 的节名、`doctor`/`verify` 的检查项名在 `--json` 里也会输出，还拿来做查找 key（`s.name == "指标"`）。
+- `labsnap run -- python train.py --lang en` 里的 `--lang` 是训练脚本的参数，不能抢。
+
+**决定**
+- `i18n.py` 只有 ~40 行：`t(zh, en)`、模块级 `_current`（默认 `"zh"`）、`resolve_lang` 按 `--lang` > `LABSNAP_LANG` > `zh` 取值。
+- 默认中文逐字不变，203 个老测试原样通过；新增 9 个英文测试覆盖全部 13 个子命令 + `--help` + 错误流。
+- `Section.name` 等内部标识保持中文常量（`diff --json` 的 `name` 在展示层转，`report` 查找用稳定 key）；`filter_sections` 同时接受中文、英文节名和英文别名。
+- `main` 里先 `_prescan_lang(argv)` 再 `build_parser()`：保证 `labsnap --lang en --help` 连 argparse 帮助文本都是英文；预扫遇到独立的 `--` 立刻停，不抢子进程的 `--lang`。
+- `--lang` 同时挂在顶层 parser 和 13 个子 parser 上（子 parser `default=None` 避免覆盖顶层值），两种敲法都能用。
+- `report.py` 顺带支持 `<html lang="en">` 与英文报告正文；`init --lang en` 生成英文注释的 `labsnap.toml`。
+
+**代价**
+- 调用点的行变长了（一行 `t(...)` 塞中英文本），部分长字符串要手动折行。
+- 切换语言是进程级全局变量（`_current`），单进程内并发跑两种语言不支持 —— 对一次性 CLI 工具这不是问题，但测试里改完必须在 `tearDown` 复位。
+- `t(zh, en)` 意味着同一个意思的文案在不同模块各写了一遍英文，没有集中术语表统一（靠 code review 保持一致）。
+
+**面试怎么讲**
+> "给 CLI 加中英双语时，我没上 key 字典表，而是写了 40 行的 `t(中文, 英文)` 内联方案：翻译和调用点在一起，不存在 key 漂移和漏 key，还能用 AST 扫出没包在 `t()` 里的中文字符串做漏翻自检。默认语言保持中文，老测试一条不改；内部数据标识（比如 diff 节名）不跟着语言变，只在展示层翻译；`--lang` 预扫到 `--` 就停，避免抢训练脚本自己的参数。所有取舍里最重要的是：国际化不能以破坏老用户默认行为为代价。"
+
+---
+
 ## 待办：这些坑还留着
 
 - `prune` 不能判断"进程是否还活着"（没记 pid）—— 目前只按 started_at 超过 N 分钟判断；`doctor` 也会列出 running 项
@@ -743,6 +777,6 @@ mypy 看不到真实基类（基类是 `Any`），框架版本升级的兼容性
 - 宽容读没有类型校验（第 9 条）
 - 只在 Windows + Git Bash 实测过，Ubuntu 只跑过 CI 测试（第 18 条已靠 CI 抓过问题）
 - `export` 无法覆盖 `/e/a/b` 这种小写盘符路径（第 14 条）
-- 集成层（HF Trainer / Lightning / LeRobot）未做：本机未装 torch，等真实训练脚本出现后再做
+- 集成层已做 HF Trainer / Lightning（v0.10，仅 CPU 小模型验证）；LeRobot 仍未做
 - TensorBoard 只读标量，且只认 `runs/` / `logs/` 下 3 层内、mtime >= 启动时刻的文件；W&B 事件文件不支持（第 24 条）
 - TB 标量的 `last_value` 是 float32 原样值（0.9 存成 0.899999976），展示时按 `:g` 格式化，但 JSON 里是原始精度

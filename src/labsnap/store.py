@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .i18n import t
 from .schema import Snapshot
 
 SNAPSHOT_NAME = "snapshot.json"
@@ -66,7 +67,8 @@ def allocate_run_id(project_root: Path | str, store_dir: str, *, attempts: int =
         except FileExistsError:
             continue
         return candidate
-    raise RuntimeError(f"连续 {attempts} 次都没能分配到空闲 run id，请检查 {store_dir} 目录")
+    raise RuntimeError(t(f"连续 {attempts} 次都没能分配到空闲 run id，请检查 {store_dir} 目录",
+                        f"could not allocate a free run id in {attempts} tries; check {store_dir}"))
 
 
 def runs_root(project_root: Path | str, store_dir: str) -> Path:
@@ -118,7 +120,7 @@ def save_snapshot(project_root: Path | str, store_dir: str, snap: Snapshot) -> P
 def load_raw(project_root: Path | str, store_dir: str, run_id: str) -> dict[str, Any]:
     path = run_dir(project_root, store_dir, run_id) / SNAPSHOT_NAME
     if not path.is_file():
-        raise SnapshotNotFound(f"找不到快照：{path}")
+        raise SnapshotNotFound(t(f"找不到快照：{path}", f"snapshot not found: {path}"))
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
 
@@ -140,7 +142,8 @@ def resolve_run_id(project_root: Path | str, store_dir: str, ref: str) -> str:
     """把 latest / 完整 id / 唯一前缀 解析成完整 id。"""
     ids = list_run_ids(project_root, store_dir)
     if not ids:
-        raise SnapshotNotFound("还没有任何快照，先跑一次 `labsnap run -- <命令>`")
+        raise SnapshotNotFound(t("还没有任何快照，先跑一次 `labsnap run -- <命令>`",
+                                "no snapshots yet; run `labsnap run -- <command>` first"))
 
     if ref in LATEST_ALIASES:
         return ids[0]
@@ -151,7 +154,7 @@ def resolve_run_id(project_root: Path | str, store_dir: str, ref: str) -> str:
     if len(matches) == 1:
         return matches[0]
     if not matches:
-        raise SnapshotNotFound(f"没有匹配 {ref!r} 的快照")
+        raise SnapshotNotFound(t(f"没有匹配 {ref!r} 的快照", f"no snapshot matching {ref!r}"))
     raise AmbiguousRunId(
-        f"{ref!r} 有 {len(matches)} 个候选，请多给几位：" + ", ".join(matches[:5])
+        t(f"{ref!r} 有 {len(matches)} 个候选，请多给几位：", f"{ref!r} is ambiguous ({len(matches)} matches); give more chars: ") + ", ".join(matches[:5])
     )

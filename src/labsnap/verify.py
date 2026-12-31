@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .collect import collect_hardware, commit_status
+from .i18n import t
 from .schema import Snapshot
 
 
@@ -49,69 +50,94 @@ class ReplayReport:
     @property
     def verdict(self) -> str:
         if self.has_failure:
-            return "不可重放"
+            return t("不可重放", "not replayable")
         if self.warnings:
-            return "可重放（有偏差提醒）"
-        return "可重放"
+            return t("可重放（有偏差提醒）", "replayable (with warnings)")
+        return t("可重放", "replayable")
 
 
 def _check_status(snap: Snapshot) -> Check:
+    name = t("原实验状态", "original status")
     if snap.run.status == "success":
-        return Check("ok", "原实验状态", "success")
+        return Check("ok", name, "success")
     if snap.run.status == "failed":
-        return Check("warn", "原实验状态", f"failed（exit {snap.run.exit_code}），重放只用于复现失败")
-    return Check("fail", "原实验状态", "running：记录没正常收尾，无法确定当时跑完没有")
+        return Check("warn", name,
+                     t(f"failed（exit {snap.run.exit_code}），重放只用于复现失败",
+                       f"failed (exit {snap.run.exit_code}); replay only reproduces the failure"))
+    return Check("fail", name,
+                 t("running：记录没正常收尾，无法确定当时跑完没有",
+                   "running: snapshot never finalized; unknown whether it finished"))
 
 
 def _check_command(snap: Snapshot) -> list[Check]:
+    cmd_name = t("命令", "command")
     if not snap.run.command:
-        return [Check("fail", "命令", "快照里没有命令，无从重放")]
+        return [Check("fail", cmd_name, t("快照里没有命令，无从重放", "snapshot has no command to replay"))]
 
-    checks = [Check("ok", "命令", " ".join(snap.run.command))]
+    checks = [Check("ok", cmd_name, " ".join(snap.run.command))]
     exe = snap.run.command[0]
+    exe_name = t("可执行文件", "executable")
     resolved = shutil.which(exe)
     if not resolved and Path(exe).exists():
         resolved = exe
     if resolved:
-        checks.append(Check("ok", "可执行文件", f"{exe} → {resolved}"))
+        checks.append(Check("ok", exe_name, f"{exe} → {resolved}"))
     else:
-        checks.append(Check("fail", "可执行文件", f"找不到 {exe!r}", "确认它在 PATH 里，或原命令用的是绝对路径"))
+        checks.append(Check("fail", exe_name,
+                           t(f"找不到 {exe!r}", f"{exe!r} not found"),
+                           t("确认它在 PATH 里，或原命令用的是绝对路径",
+                             "make sure it is on PATH, or use the original absolute path")))
     return checks
 
 
 def _check_code(snap: Snapshot, root: Path) -> list[Check]:
+    code_name = t("代码", "code")
     if not snap.git.is_repo:
-        return [Check("fail", "代码", "记录时不在 git 仓库，没有任何 commit 可检出")]
+        return [Check("fail", code_name,
+                      t("记录时不在 git 仓库，没有任何 commit 可检出",
+                        "not in a git repo when recorded; no commit to check out"))]
 
     checks: list[Check] = []
     if not snap.git.commit:
-        return [Check("fail", "代码", "快照里没有 commit（当时仓库还没有任何提交）")]
+        return [Check("fail", code_name,
+                      t("快照里没有 commit（当时仓库还没有任何提交）",
+                        "no commit in snapshot (repo had no commits yet)"))]
 
     status = commit_status(root, snap.git.commit)
     short = snap.git.commit_short or snap.git.commit[:7]
     if status == "reachable":
-        checks.append(Check("ok", "commit", f"{short} 可达"))
+        checks.append(Check("ok", "commit", t(f"{short} 可达", f"{short} reachable")))
     elif status == "unreachable":
         checks.append(
-            Check("fail", "commit", f"{short} 已不在当前分支历史（历史被重写或来自其他分支）",
-                  "从原分支找回，或在设计笔记第 3 条的背景下接受不可追溯")
+            Check("fail", "commit",
+                  t(f"{short} 已不在当前分支历史（历史被重写或来自其他分支）",
+                    f"{short} is no longer on this branch's history (rewritten or another branch)"),
+                  t("从原分支找回，或在设计笔记第 3 条的背景下接受不可追溯",
+                    "recover from the original branch, or accept the lost traceability (design-notes #3)"))
         )
     elif status == "missing":
-        checks.append(Check("fail", "commit", f"{short} 已不存在（可能被 gc）"))
+        checks.append(Check("fail", "commit",
+                           t(f"{short} 已不存在（可能被 gc）", f"{short} no longer exists (possibly gc'd)")))
     else:  # no-repo
-        checks.append(Check("fail", "commit", "当前目录不是 git 仓库，无法校验"))
+        checks.append(Check("fail", "commit",
+                           t("当前目录不是 git 仓库，无法校验",
+                             "not a git repository here; cannot check commit")))
 
+    dirty_name = t("工作区", "worktree")
     if snap.git.dirty:
         checks.append(
             Check(
                 "fail",
-                "工作区",
-                f"记录时有 {snap.git.changed_files} 个未提交改动（只留了 diff 哈希 {snap.git.diff_sha256 or '-'}，没有 diff 内容）",
-                "这份记录无法还原出当时的代码，只能知道它和提交版本不一样",
+                dirty_name,
+                t(f"记录时有 {snap.git.changed_files} 个未提交改动（只留了 diff 哈希 {snap.git.diff_sha256 or '-'}，没有 diff 内容）",
+                  f"{snap.git.changed_files} uncommitted change(s) at record time (only diff hash "
+                  f"{snap.git.diff_sha256 or '-'} saved, not the diff content)"),
+                t("这份记录无法还原出当时的代码，只能知道它和提交版本不一样",
+                  "the exact code state cannot be reconstructed from this snapshot"),
             )
         )
     else:
-        checks.append(Check("ok", "工作区", "记录时干净"))
+        checks.append(Check("ok", dirty_name, t("记录时干净", "clean at record time")))
     return checks
 
 
@@ -119,12 +145,16 @@ def _check_environment(snap: Snapshot, root: Path) -> list[Check]:
     checks: list[Check] = []
 
     cwd = snap.run.cwd
+    cwd_name = t("工作目录", "cwd")
     if cwd in ("$PROJECT", str(root)):
-        checks.append(Check("ok", "工作目录", "$PROJECT（项目根目录存在）"))
+        checks.append(Check("ok", cwd_name,
+                            t("$PROJECT（项目根目录存在）", "$PROJECT (project root exists)")))
     elif cwd:
         checks.append(
-            Check("ok" if Path(cwd).is_dir() else "warn", "工作目录",
-                  f"{cwd}" if Path(cwd).is_dir() else f"{cwd} 当前不存在（可手动 cd 到等价目录）")
+            Check("ok" if Path(cwd).is_dir() else "warn", cwd_name,
+                  f"{cwd}" if Path(cwd).is_dir()
+                  else t(f"{cwd} 当前不存在（可手动 cd 到等价目录）",
+                         f"{cwd} does not exist now (cd to an equivalent dir manually)"))
         )
 
     current_python = platform.python_version()
@@ -132,8 +162,11 @@ def _check_environment(snap: Snapshot, root: Path) -> list[Check]:
         checks.append(Check("ok", "Python", current_python))
     else:
         checks.append(
-            Check("warn", "Python", f"记录 {snap.env.python or '?'} / 当前 {current_python}",
-                  "小版本差异通常无碍，但有依赖编译产物时可能不同")
+            Check("warn", "Python",
+                  t(f"记录 {snap.env.python or '?'} / 当前 {current_python}",
+                    f"recorded {snap.env.python or '?'} / current {current_python}"),
+                  t("小版本差异通常无碍，但有依赖编译产物时可能不同",
+                    "patch differences are usually fine, but compiled extensions can differ"))
         )
 
     mismatches: list[str] = []
@@ -141,31 +174,41 @@ def _check_environment(snap: Snapshot, root: Path) -> list[Check]:
         try:
             current = md.version(name)
         except Exception:
-            mismatches.append(f"{name} {recorded} → 未安装")
+            mismatches.append(f"{name} {recorded} → {t('未安装', 'not installed')}")
             continue
         if current != recorded:
             mismatches.append(f"{name} {recorded} → {current}")
+    pkg_name = t("包版本", "packages")
     if mismatches:
-        checks.append(Check("warn", "包版本", "；".join(mismatches), "版本不同可能影响结果，确认后再下结论"))
+        checks.append(Check("warn", pkg_name, t("；", "; ").join(mismatches),
+                            t("版本不同可能影响结果，确认后再下结论",
+                              "version differences can change results; check before concluding")))
     else:
-        checks.append(Check("ok", "包版本", f"{len(snap.env.packages)} 个记录的包均一致"
-                            if snap.env.packages else "未记录包版本"))
+        checks.append(Check("ok", pkg_name,
+                            t(f"{len(snap.env.packages)} 个记录的包均一致", f"all {len(snap.env.packages)} recorded packages match")
+                            if snap.env.packages else t("未记录包版本", "no package versions recorded")))
 
     recorded_gpus = [str(g.get("name") or "?") for g in snap.hardware.gpus]
     current_gpus = [str(g.get("name") or "?") for g in collect_hardware().gpus]
     # "记录时没 GPU" 不等于"不一致"：如果当前也没 GPU，两边一致就该判 ok。
     # （这个分支在有 3060 的本地永远走不到，是 CI 的无 GPU runner 首次触发的 —— design-notes 第 18 条）
     if recorded_gpus == current_gpus:
-        checks.append(Check("ok", "GPU", ", ".join(recorded_gpus) or "无 GPU（记录与当前一致）"))
+        checks.append(Check("ok", "GPU", ", ".join(recorded_gpus) or
+                            t("无 GPU（记录与当前一致）", "no GPU (matches recorded)")))
     elif not recorded_gpus:
         checks.append(
-            Check("warn", "GPU", f"记录时没有 GPU / 当前 {', '.join(current_gpus)}",
-                  "设备不同，耗时与数值可能不同")
+            Check("warn", "GPU",
+                  t(f"记录时没有 GPU / 当前 {', '.join(current_gpus)}",
+                    f"no GPU recorded / current {', '.join(current_gpus)}"),
+                  t("设备不同，耗时与数值可能不同", "different hardware: timing and numbers may differ"))
         )
     else:
+        none_text = t("无", "none")
         checks.append(
-            Check("warn", "GPU", f"记录 {', '.join(recorded_gpus)} / 当前 {', '.join(current_gpus) or '无'}",
-                  "设备不同，耗时与数值可能不同")
+            Check("warn", "GPU",
+                  t(f"记录 {', '.join(recorded_gpus)} / 当前 {', '.join(current_gpus) or none_text}",
+                    f"recorded {', '.join(recorded_gpus)} / current {', '.join(current_gpus) or none_text}"),
+                  t("设备不同，耗时与数值可能不同", "different hardware: timing and numbers may differ"))
         )
 
     return checks

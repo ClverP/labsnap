@@ -27,6 +27,7 @@ def _env() -> dict[str, str]:
     env = os.environ.copy()
     env["PYTHONPATH"] = str(SRC) + os.pathsep + env.get("PYTHONPATH", "")
     env["PYTHONIOENCODING"] = "utf-8"
+    env.pop("LABSNAP_LANG", None)  # 外部 shell 设了英文也不能影响默认中文测试
     return env
 
 

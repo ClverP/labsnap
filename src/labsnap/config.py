@@ -99,8 +99,40 @@ def load_config(root: Path) -> Config:
     )
 
 
+_CONFIG_EN = '''# labsnap config — describes what to collect, not experiment hyperparameters.
+# Delete this file and labsnap still works with defaults.
+
+[project]
+name = "{project_name}"
+note = ""
+
+[store]
+# Snapshot directory (relative to project root). Ignored by .gitignore by default.
+dir = ".labsnap"
+# Redact hostname, username, and home path. Keep true unless you know what you are doing.
+redact = true
+
+[collect]
+# Only these environment variables are recorded. Never add tokens here.
+env_whitelist = ["CUDA_VISIBLE_DEVICES", "PYTHONHASHSEED", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NCCL_DEBUG"]
+# Only record versions of packages that are installed.
+packages = ["torch", "numpy", "transformers", "datasets", "accelerate", "peft", "scikit-learn"]
+
+[metrics]
+# Your training script writes final metrics here before exiting (relative to cwd).
+path = "metrics.json"
+# TensorBoard event directories written by your framework (HF Trainer / SummaryWriter).
+# Scalars from files written during this run are read automatically. Set [] to disable.
+tb_dirs = ["runs", "logs"]
+'''
+
+
 def render_default_config(project_name: str) -> str:
     """生成默认 labsnap.toml 的文本。带注释，用户会读。"""
+    from .i18n import get_lang
+
+    if get_lang() == "en":
+        return _CONFIG_EN.format(project_name=project_name)
     return f"""# labsnap 配置 —— 只描述"采集什么"，不描述实验参数。
 # 删掉本文件 labsnap 也能跑，只是全部用默认值。
 

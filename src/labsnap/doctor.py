@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import store
 from .collect import _run, commit_status
+from .i18n import t
 from .config import Config
 from .schema import Snapshot
 from .tb import EVENTS_GLOB
@@ -85,8 +86,9 @@ def tb_dirs_finding(root: Path, cfg: Config) -> Finding:
     只报 ok：不用 TensorBoard 的人目录不存在完全正常，这不是错误。
     但"配了 tb_dirs 却一个 event 都找不到"是常见困惑点，写清楚省得来回猜。
     """
+    name = t("TensorBoard 目录", "TensorBoard dirs")
     if not cfg.tb_dirs:
-        return Finding("ok", "TensorBoard 目录", "已关闭（[metrics] tb_dirs = []）")
+        return Finding("ok", name, t("已关闭（[metrics] tb_dirs = []）", "disabled ([metrics] tb_dirs = [])"))
     parts: list[str] = []
     total = 0
     for entry in cfg.tb_dirs:
@@ -94,13 +96,14 @@ def tb_dirs_finding(root: Path, cfg: Config) -> Finding:
         if not base.is_absolute():
             base = Path(root) / base
         if not base.is_dir():
-            parts.append(f"{entry}/ 不存在")
+            parts.append(t(f"{entry}/ 不存在", f"{entry}/ does not exist"))
             continue
         count = sum(1 for path in base.rglob(EVENTS_GLOB) if path.is_file())
         total += count
-        parts.append(f"{entry}/ 有 {count} 个 event 文件")
-    hint = "" if total else "用 TensorBoard 记录时会自动读；没用 TensorBoard 可忽略"
-    return Finding("ok", "TensorBoard 目录", "；".join(parts), hint)
+        parts.append(t(f"{entry}/ 有 {count} 个 event 文件", f"{entry}/ has {count} event file(s)"))
+    hint = "" if total else t("用 TensorBoard 记录时会自动读；没用 TensorBoard 可忽略",
+                              "read automatically when using TensorBoard; safe to ignore otherwise")
+    return Finding("ok", name, t("；", "; ").join(parts), hint)
 
 
 def run_checks(root: Path, cfg: Config) -> list[Finding]:
@@ -110,30 +113,39 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
     # 1. 配置文件
     if cfg.enabled:
         source_name = cfg.source.name if cfg.source is not None else "?"
-        findings.append(Finding("ok", "配置", f"找到 {source_name}"))
+        findings.append(Finding("ok", t("配置", "config"), t(f"找到 {source_name}", f"found {source_name}")))
     else:
-        findings.append(Finding("warn", "配置", "没有 labsnap.toml，全部用默认值", "labsnap init"))
+        findings.append(Finding("warn", t("配置", "config"),
+                                t("没有 labsnap.toml，全部用默认值", "no labsnap.toml, using defaults"),
+                                "labsnap init"))
 
     # 2. 快照目录是否被 git 忽略（最重要的一条：防泄漏）
     if store_is_ignored(root, cfg.store_dir):
-        findings.append(Finding("ok", "忽略规则", f"{cfg.store_dir}/ 已被 .gitignore 忽略"))
+        findings.append(Finding("ok", t("忽略规则", "gitignore"),
+                                t(f"{cfg.store_dir}/ 已被 .gitignore 忽略",
+                                  f"{cfg.store_dir}/ is ignored by .gitignore")))
     else:
         level = "fail" if has_snapshots else "warn"
         findings.append(
             Finding(
                 level,
-                "忽略规则",
-                f"{cfg.store_dir}/ 没有被 .gitignore 忽略，快照可能被提交进仓库",
-                f"在 .gitignore 里加一行：{cfg.store_dir}/",
+                t("忽略规则", "gitignore"),
+                t(f"{cfg.store_dir}/ 没有被 .gitignore 忽略，快照可能被提交进仓库",
+                  f"{cfg.store_dir}/ is not ignored by .gitignore; snapshots could be committed"),
+                t(f"在 .gitignore 里加一行：{cfg.store_dir}/",
+                  f"add a line to .gitignore: {cfg.store_dir}/"),
             )
         )
 
     # 3. 脱敏
     if cfg.redact:
-        findings.append(Finding("ok", "脱敏", "已开启"))
+        findings.append(Finding("ok", t("脱敏", "redaction"), t("已开启", "enabled")))
     else:
         findings.append(
-            Finding("warn", "脱敏", "已关闭：主机名、用户名、家目录路径会原样写进快照", "[store] redact = true")
+            Finding("warn", t("脱敏", "redaction"),
+                    t("已关闭：主机名、用户名、家目录路径会原样写进快照",
+                      "disabled: hostname, username, and home path are written as-is"),
+                    "[store] redact = true")
         )
 
     # 4. 环境变量白名单里的敏感项
@@ -142,21 +154,27 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
         findings.append(
             Finding(
                 "fail",
-                "环境变量白名单",
-                f"包含疑似敏感变量：{', '.join(suspicious)}，它们的值会被写进快照",
-                "从 [collect] env_whitelist 里删掉",
+                t("环境变量白名单", "env allowlist"),
+                t(f"包含疑似敏感变量：{', '.join(suspicious)}，它们的值会被写进快照",
+                  f"suspicious variables listed: {', '.join(suspicious)}; their values get recorded"),
+                t("从 [collect] env_whitelist 里删掉", "remove them from [collect] env_whitelist"),
             )
         )
     else:
-        findings.append(Finding("ok", "环境变量白名单", f"{len(cfg.env_whitelist)} 项，无敏感词"))
+        findings.append(Finding("ok", t("环境变量白名单", "env allowlist"),
+                                t(f"{len(cfg.env_whitelist)} 项，无敏感词",
+                                  f"{len(cfg.env_whitelist)} item(s), none look sensitive")))
 
     # 5. git 仓库
     if not is_git_repo(root):
         findings.append(
-            Finding("warn", "git 仓库", "当前目录不是 git 仓库，代码版本无法追溯", "git init")
+            Finding("warn", t("git 仓库", "git repo"),
+                    t("当前目录不是 git 仓库，代码版本无法追溯",
+                      "not a git repository; code version cannot be traced"),
+                    "git init")
         )
     else:
-        findings.append(Finding("ok", "git 仓库", "存在"))
+        findings.append(Finding("ok", t("git 仓库", "git repo"), t("存在", "present")))
 
     # 6. TensorBoard 采集目录（只报信息，不影响结论）
     findings.append(tb_dirs_finding(root, cfg))
@@ -164,24 +182,29 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
     # 7. 未提交改动 / 中断残留 / commit 锚点
     recent = _recent_snapshots(root, cfg.store_dir)
     if not recent:
-        findings.append(Finding("ok", "快照", "还没有快照，先跑一次 labsnap run"))
+        findings.append(Finding("ok", t("快照", "snapshots"),
+                                t("还没有快照，先跑一次 labsnap run",
+                                  "no snapshots yet; run `labsnap run` first")))
         return findings
 
-    findings.append(Finding("ok", "快照", f"共 {len(store.list_run_ids(root, cfg.store_dir))} 个"))
+    total_n = len(store.list_run_ids(root, cfg.store_dir))
+    findings.append(Finding("ok", t("快照", "snapshots"), t(f"共 {total_n} 个", f"{total_n} total")))
 
     running = [run_id for run_id, snap in recent if snap.run.status == "running"]
     if running:
-        preview = "、".join(running[:3]) + ("…" if len(running) > 3 else "")
+        preview = t("、", ", ").join(running[:3]) + ("…" if len(running) > 3 else "")
         findings.append(
             Finding(
                 "warn",
-                "中断残留",
-                f"{len(running)} 个快照停在 running（可能是被中断或崩溃的实验）：{preview}",
-                "确认没有进程在跑之后用 labsnap prune 清理（默认只列出，加 --force 才删）",
+                t("中断残留", "orphan runs"),
+                t(f"{len(running)} 个快照停在 running（可能是被中断或崩溃的实验）：{preview}",
+                  f"{len(running)} snapshot(s) still marked running (interrupted or crashed?): {preview}"),
+                t("确认没有进程在跑之后用 labsnap prune 清理（默认只列出，加 --force 才删）",
+                  "once no process is running, clean with `labsnap prune` (dry-run by default; --force deletes)"),
             )
         )
     else:
-        findings.append(Finding("ok", "中断残留", "无"))
+        findings.append(Finding("ok", t("中断残留", "orphan runs"), t("无", "none")))
 
     bad_commits: list[tuple[str, str]] = []
     for run_id, snap in recent:
@@ -194,14 +217,18 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
         findings.append(
             Finding(
                 "warn",
-                "commit 锚点",
-                f"最近 {len(recent)} 个快照里有 {len(bad_commits)} 个的 commit 已不可追溯"
-                "（历史被重写，或来自其他分支）",
-                "见 docs/design-notes.md 第 3 条",
+                t("commit 锚点", "commit anchor"),
+                t(f"最近 {len(recent)} 个快照里有 {len(bad_commits)} 个的 commit 已不可追溯"
+                  "（历史被重写，或来自其他分支）",
+                  f"{len(bad_commits)} of the last {len(recent)} snapshot(s) reference unreachable commits "
+                  "(rewritten history, or another branch)"),
+                t("见 docs/design-notes.md 第 3 条", "see docs/design-notes.md entry 3"),
             )
         )
     else:
-        findings.append(Finding("ok", "commit 锚点", f"最近 {len(recent)} 个快照均可追溯"))
+        findings.append(Finding("ok", t("commit 锚点", "commit anchor"),
+                                t(f"最近 {len(recent)} 个快照均可追溯",
+                                  f"all of the last {len(recent)} snapshot(s) are traceable")))
 
     return findings
 

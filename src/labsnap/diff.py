@@ -12,16 +12,19 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
+from .i18n import get_lang, t
 from .schema import Snapshot, effective_metrics
 
-# `diff --only` 接受中文节名，也接受英文别名（命令行里敲中文麻烦）
+# `diff --only` 接受中文节名、英文节名和英文别名
 SECTION_NAMES = ("执行", "代码", "配置", "指标", "环境", "硬件")
 SECTION_ALIASES = {
     "exec": "执行",
+    "execution": "执行",
     "code": "代码",
     "config": "配置",
     "metrics": "指标",
     "env": "环境",
+    "environment": "环境",
     "hardware": "硬件",
 }
 
@@ -38,8 +41,12 @@ def filter_sections(sections: list["Section"], wanted: Sequence[str]) -> list["S
             unknown.append(raw)
     if unknown:
         raise ValueError(
-            f"不认识的节：{', '.join(unknown)}。可选：{', '.join(SECTION_NAMES)}"
-            f"（英文别名：{', '.join(SECTION_ALIASES)}）"
+            t(
+                f"不认识的节：{', '.join(unknown)}。可选：{', '.join(SECTION_NAMES)}"
+                f"（英文别名：{', '.join(SECTION_ALIASES)}）",
+                f"unknown section(s): {', '.join(unknown)}. "
+                f"Available: {', '.join(SECTION_ALIASES)}",
+            )
         )
     # 保持固定节序，而不是用户输入顺序 —— 输出稳定，便于 diff 两次结果
     return [section for section in sections if section.name in keep]
@@ -223,11 +230,12 @@ def format_value(value: Any) -> str:
 def format_change(change: Change) -> str:
     """一行文本：`key   a 变 b   (+0.0011, +0.12%)`。"""
     if change.kind == "added":
-        return f"{format_value(change.b)}  (新增)"
+        return f"{format_value(change.b)}  {t('(新增)', '(added)')}"
     if change.kind == "removed":
-        return f"{format_value(change.a)}  (已移除)"
+        return f"{format_value(change.a)}  {t('(已移除)', '(removed)')}"
 
-    text = f"{format_value(change.a)} 变 {format_value(change.b)}"
+    arrow = " 变 " if get_lang() == "zh" else " -> "
+    text = f"{format_value(change.a)}{arrow}{format_value(change.b)}"
     if change.numeric and change.delta is not None:
         sign = "+" if change.delta >= 0 else ""
         text += f"   ({sign}{change.delta:g}"

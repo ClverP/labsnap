@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.10.1**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.11.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 33 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 34 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -172,6 +172,21 @@ stderr 告警、**不会让训练在最后一步崩掉**。用 HF 且开了 Tens
 `labsnap run` 会直接读标量。LeRobot 没做集成：它要装一大套依赖和真实机器人数据集才能诚实验证。
 
 ---
+
+## 语言切换：默认中文，可切英文
+
+所有 CLI 输出、`doctor`/`verify` 明细、`diff` 标签、错误信息、HTML 报告、`labsnap init` 生成的配置注释都支持英文。默认中文保持不变。
+
+```bash
+labsnap --lang en run -- python train.py   # 写在子命令前后都行
+labsnap diff --lang en
+labsnap init --lang en                     # 生成英文注释的 labsnap.toml
+
+export LABSNAP_LANG=en                     # 环境变量方式；--lang 优先级更高
+```
+
+`--` 之后的 `--lang` 属于你自己的训练脚本，labsnap 不会抢：
+`labsnap run -- python train.py --lang en` 会把 `--lang en` 原样传给 `train.py`。
 
 ## 真实输出（v0.10.1，本机 RTX 3060 12G）
 
@@ -354,7 +369,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**203 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**212 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -371,9 +386,9 @@ mypy
 - **v0.10（已完成）** `write_metrics()`；`labsnap.integrations.hf.LabsnapCallback`（HF Trainer）与
   `labsnap.integrations.lightning.LabsnapCallback`，在 CPU 上用 torch 2.16 + transformers 5.27 + lightning 2.6 端到端验证
 - **v0.10.1（已完成）** 上次运行残留的 `metrics.json` 不再被算到没写指标的运行头上
-- **v0.11（计划）**
+- **v0.11（已完成）** CLI 双语：支持 `--lang zh|en`（子命令前后均可）和 `LABSNAP_LANG` 环境变量，默认中文不变；覆盖全部 13 个子命令输出、`doctor`/`verify` 明细、错误提示、HTML 报告与 `init --lang en` 的英文配置注释
+- **v0.12（候选，未承诺）**
   - 可选：LeRobot 或其他框架回调（未做：需装重依赖 + 真实数据集才能诚实验证）
-  - 可选：CLI 英文提示
 
 ## 已知限制
 
@@ -388,7 +403,6 @@ mypy
 - `agg` 只算 mean/std/min/max，不做显著性检验；std 为样本标准差（n-1）；n<2 显示 `-`
 - `export` 只导结构化上下文，日志需要自己决定是否另发
 - `verify` 只做静态检查，不验证"重跑出来的数值是否与记录一致"（那是 `rerun` 的事）
-- CLI 输出目前是中文提示（英文提示待做）
 - 集成只在 CPU + 本地小模型上验证过（torch 2.16+cpu、transformers 5.27、lightning 2.6）；GPU 和旧版本框架未验证
 - 没有 LeRobot 集成（需要大依赖 + 真实机器人数据集才能诚实测试）
 

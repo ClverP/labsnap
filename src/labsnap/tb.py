@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
+from .i18n import t
+
 EVENTS_GLOB = "events.out.tfevents*"
 
 _CRC32C_POLY = 0x82F63B78
@@ -56,19 +58,19 @@ def iter_tfrecords(data: bytes, *, verify_crc: bool = True) -> Iterator[bytes]:
     total = len(data)
     while pos < total:
         if pos + 12 > total:
-            raise TfEventError(f"TFRecord 头被截断（偏移 {pos}）")
+            raise TfEventError(t(f"TFRecord 头被截断（偏移 {pos}）", f"truncated TFRecord header at offset {pos}"))
         length = struct.unpack_from("<Q", data, pos)[0]
         length_crc = struct.unpack_from("<I", data, pos + 8)[0]
         if verify_crc and length_crc != masked_crc32c(data[pos : pos + 8]):
-            raise TfEventError(f"长度字段 CRC 不匹配（偏移 {pos}）")
+            raise TfEventError(t(f"长度字段 CRC 不匹配（偏移 {pos}）", f"length CRC mismatch at offset {pos}"))
         pos += 12
         if pos + length + 4 > total:
-            raise TfEventError(f"记录体被截断（需要 {length} 字节，偏移 {pos}）")
+            raise TfEventError(t(f"记录体被截断（需要 {length} 字节，偏移 {pos}）", f"truncated record body (need {length} bytes at offset {pos})"))
         record = data[pos : pos + length]
         pos += length
         data_crc = struct.unpack_from("<I", data, pos)[0]
         if verify_crc and data_crc != masked_crc32c(record):
-            raise TfEventError(f"记录体 CRC 不匹配（偏移 {pos - length}）")
+            raise TfEventError(t(f"记录体 CRC 不匹配（偏移 {pos - length}）", f"record CRC mismatch at offset {pos - length}"))
         pos += 4
         yield record
 
@@ -81,7 +83,7 @@ def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
     shift = 0
     while True:
         if pos >= len(buf):
-            raise TfEventError("varint 被截断")
+            raise TfEventError(t("varint 被截断", "truncated varint"))
         byte = buf[pos]
         pos += 1
         result |= (byte & 0x7F) << shift
@@ -89,7 +91,7 @@ def _read_varint(buf: bytes, pos: int) -> tuple[int, int]:
             return result, pos
         shift += 7
         if shift > 70:
-            raise TfEventError("varint 过长")
+            raise TfEventError(t("varint 过长", "varint too long"))
 
 
 def _iter_fields(buf: bytes) -> Iterator[tuple[int, int, Any]]:
@@ -107,22 +109,22 @@ def _iter_fields(buf: bytes) -> Iterator[tuple[int, int, Any]]:
             yield field, wire, value
         elif wire == 1:
             if pos + 8 > len(buf):
-                raise TfEventError("fixed64 被截断")
+                raise TfEventError(t("fixed64 被截断", "truncated fixed64"))
             yield field, wire, buf[pos : pos + 8]
             pos += 8
         elif wire == 2:
             length, pos = _read_varint(buf, pos)
             if pos + length > len(buf):
-                raise TfEventError("长度前缀字段被截断")
+                raise TfEventError(t("长度前缀字段被截断", "truncated length-delimited field"))
             yield field, wire, buf[pos : pos + length]
             pos += length
         elif wire == 5:
             if pos + 4 > len(buf):
-                raise TfEventError("fixed32 被截断")
+                raise TfEventError(t("fixed32 被截断", "truncated fixed32"))
             yield field, wire, buf[pos : pos + 4]
             pos += 4
         else:
-            raise TfEventError(f"不支持的 protobuf wire type {wire}")
+            raise TfEventError(t(f"不支持的 protobuf wire type {wire}", f"unsupported protobuf wire type {wire}"))
 
 
 def _packed_floats(wire: int, value: Any) -> list[float]:
@@ -220,7 +222,7 @@ def find_event_files(target: Path | str) -> list[Path]:
         return [target]
     if target.is_dir():
         return sorted(p for p in target.rglob(EVENTS_GLOB) if p.is_file())
-    raise FileNotFoundError(f"路径不存在：{target}")
+    raise FileNotFoundError(t(f"路径不存在：{target}", f"path does not exist: {target}"))
 
 
 def summarize(points: Iterator[ScalarPoint] | list[ScalarPoint]) -> dict[str, dict[str, Any]]:

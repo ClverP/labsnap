@@ -13,9 +13,9 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.10.1**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.11.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 33 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 34 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -124,7 +124,7 @@ Before exiting, your training script writes its final metrics to `metrics.json` 
 ```
 
 A missing `metrics.json` is fine — labsnap simply records no metrics and never errors.
-A `metrics.json` left over from a previous run (mtime earlier than this run's start) is ignored:/na run that crashed before writing metrics cannot inherit the last run's numbers (design-notes #33).
+A `metrics.json` left over from a previous run (mtime earlier than this run's start) is ignored: a run that crashed before writing metrics cannot inherit the last run's numbers (design-notes #33).
 
 **Only put measurements you learned after the run in there.** `seed` / learning rate / model name are *inputs*: they belong in the command line, `labsnap.toml` or a git diff. If you put `seed` into `metrics.json`, `diff` will print noise like `seed 123 → 2026 (+1547%)` (design-notes #12).
 
@@ -186,6 +186,41 @@ honestly.
 
 ---
 
+## Language: Chinese (default) and English
+
+CLI messages, `doctor` / `verify` output, `diff` labels, error messages, HTML reports, and
+`labsnap init` config comments are bilingual. Chinese is the default (unchanged for existing users).
+
+```bash
+# flag (works before or after the subcommand)
+labsnap --lang en run -- python train.py
+labsnap diff --lang en
+labsnap init --lang en          # writes an English-commented labsnap.toml
+
+# or environment variable (CLI flag wins)
+export LABSNAP_LANG=en
+```
+
+Anything after `--` in `labsnap run` belongs to your command and is never touched:
+`labsnap run -- python train.py --lang en` passes `--lang en` to `train.py`, not to labsnap.
+
+Real output with `--lang en`:
+
+```
+$ labsnap diff --lang en --only exec,code,metrics
+A  20261231-030701-811e54
+B  20261231-030703-30dc7a
+
+Execution
+  command     python -c import pathlib; pathlib.Path('metrics.json').write_text('{"val_acc": 0.88}') -> python -c import pathlib; pathlib.Path('metrics.json').write_text('{"val_acc": 0.91}')
+  duration_s  0.07 -> 0.06   (-0.01, -14.29%)
+
+Metrics
+  val_acc  0.88 -> 0.91   (+0.03, +3.41%)
+
+3 change(s), 8 unchanged
+```
+
 ## Real output (v0.10.1, RTX 3060 12 GB)
 
 ![labsnap terminal](docs/screenshot-terminal.png)
@@ -234,7 +269,7 @@ cwd      $PROJECT
   seed  42
 ```
 
-(CLI messages are currently in Chinese; see Known limitations.)
+(The capture above is from Chinese-default mode; add `--lang en` for English output.)
 
 Each run creates one directory: `.labsnap/<run_id>/` containing `snapshot.json` (structured context) and `stdout.log` (full output).
 
@@ -367,7 +402,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **203 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **212 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -384,9 +419,9 @@ Currently **203 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.10 (done)** `write_metrics()` helper; `labsnap.integrations.hf.LabsnapCallback` (HF Trainer) and
   `labsnap.integrations.lightning.LabsnapCallback`, verified end to end on CPU with torch 2.16 + transformers 5.27 + lightning 2.6
 - **v0.10.1 (done)** a stale `metrics.json` from a previous run is no longer attributed to a run that did not write one
-- **v0.11 (planned)**
+- **v0.11 (done)** CLI i18n: `--lang zh|en` (before or after the subcommand) and `LABSNAP_LANG` env var; Chinese stays the default. Covers all 13 subcommands' output, `doctor`/`verify` details, errors, HTML reports, and English `labsnap.toml` comments on `init --lang en`
+- **v0.12 (candidates, not committed)**
   - optional: LeRobot or other framework callbacks (not done: needs a heavy install and a real dataset to verify)
-  - optional: CLI i18n
 
 ## Known limitations
 
@@ -400,7 +435,6 @@ Currently **203 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - `rerun` compares metric values exactly by default (`--tol` to relax); no statistical test; it always creates a new snapshot, never overwrites the original
 - `agg` computes mean/std/min/max only; no significance testing
 - `export` covers the structured context only; logs are up to you
-- CLI messages are currently Chinese-only (i18n is on the list)
 - Integrations are verified on CPU with tiny locally-built models (torch 2.16+cpu, transformers 5.27, lightning 2.6);
   GPU runs and older framework versions were not exercised
 - No LeRobot integration (would need a large install and a real robotics dataset to test honestly)

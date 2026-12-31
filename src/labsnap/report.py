@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable
 
 from .diff import DiffResult, Section, format_value
+from .i18n import get_lang, t, t_section
 from .schema import Snapshot, effective_metrics
 
 _CSS = """
@@ -90,11 +91,11 @@ def _status_pill(snap: Snapshot) -> str:
 
 def _section_table(section: Section, with_delta: bool) -> str:
     if section.empty:
-        return '<div class="empty">无差异</div>'
+        return f'<div class="empty">{_e(t("无差异", "no changes"))}</div>'
 
-    head = "<tr><th>项</th><th>A</th><th>B</th>"
+    head = f"<tr><th>{_e(t('项', 'item'))}</th><th>A</th><th>B</th>"
     if with_delta:
-        head += "<th style='text-align:right'>变化</th>"
+        head += f"<th style='text-align:right'>{_e(t('变化', 'change'))}</th>"
     head += "</tr>"
 
     rows = []
@@ -109,7 +110,7 @@ def _section_table(section: Section, with_delta: bool) -> str:
 
     table = f"<table>{head}{''.join(rows)}</table>"
     if section.same:
-        table += f'<div class="empty">另有 {section.same} 项相同，未列出</div>'
+        table += f'<div class="empty">{_e(t(f"另有 {section.same} 项相同，未列出", f"{section.same} unchanged item(s) omitted"))}</div>'
     return table
 
 
@@ -118,17 +119,19 @@ def _single_metrics_table(snap: Snapshot) -> str:
     # 直接读 snap.metrics.data 会让单次报告显示"没有写 metrics.json"并且不显示任何数字。
     items = _flatten_metrics(effective_metrics(snap))
     if not items:
-        return '<div class="empty">这次运行没有记录到指标（既没有 metrics.json，也没有 TensorBoard 标量）</div>'
+        return f'<div class="empty">{_e(t("这次运行没有记录到指标（既没有 metrics.json，也没有 TensorBoard 标量）", "No metrics recorded (neither metrics.json nor TensorBoard scalars)"))}</div>'
     rows = "".join(
         f"<tr><td class='mono'>{_e(k)}</td><td class='num'>{_e(v)}</td></tr>"
         for k, v in items
     )
-    table = f"<table><tr><th>指标</th><th style='text-align:right'>值</th></tr>{rows}</table>"
+    table = f"<table><tr><th>{_e(t('指标', 'Metric'))}</th><th style='text-align:right'>{_e(t('值', 'Value'))}</th></tr>{rows}</table>"
     if snap.tb.scalars:
         if snap.metrics.data:
-            note = "含 TensorBoard 标量：同名键以 metrics.json 为准，其余取各 tag 的最后值"
+            note = t("含 TensorBoard 标量：同名键以 metrics.json 为准，其余取各 tag 的最后值",
+                     "Includes TensorBoard scalars: metrics.json wins on conflicts, other tags use last value")
         else:
-            note = "指标来自 TensorBoard 标量（本次运行没有写 metrics.json）"
+            note = t("指标来自 TensorBoard 标量（本次运行没有写 metrics.json）",
+                     "Metrics come from TensorBoard scalars (no metrics.json written)")
         table += f'<div class="empty">{_e(note)}</div>'
     return table
 
@@ -147,7 +150,7 @@ def render_report(
     warnings: Iterable[str] = (),
 ) -> str:
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    title = "实验对比" if snap_b else "实验报告"
+    title = t("实验对比", "Run comparison") if snap_b else t("实验报告", "Run report")
 
     parts: list[str] = []
     parts.append(f"<h1>{title}</h1>")
@@ -180,46 +183,52 @@ def render_report(
         parts.append(f'<div class="warn">{items}</div>')
 
     if diff is not None and snap_b is not None:
-        parts.append("<h2>指标</h2>")
+        parts.append(f"<h2>{_e(t('指标', 'Metrics'))}</h2>")
         metrics = next((s for s in diff.sections if s.name == "指标"), None)
-        parts.append(_section_table(metrics, True) if metrics else '<div class="empty">无指标</div>')
+        parts.append(_section_table(metrics, True) if metrics else f'<div class="empty">{_e(t("无指标", "no metrics"))}</div>')
 
-        parts.append("<h2>配置</h2>")
+        parts.append(f"<h2>{_e(t('配置', 'Config'))}</h2>")
         config = next((s for s in diff.sections if s.name == "配置"), None)
-        parts.append(_section_table(config, True) if config else '<div class="empty">无配置</div>')
+        parts.append(_section_table(config, True) if config else f'<div class="empty">{_e(t("无配置", "no config"))}</div>')
 
         for name in ("执行", "代码", "环境", "硬件"):
             section = next((s for s in diff.sections if s.name == name), None)
             if section is None:
                 continue
-            parts.append(f"<h2>{name}</h2>")
+            parts.append(f"<h2>{_e(t_section(name))}</h2>")
             parts.append(_section_table(section, True))
     else:
-        parts.append("<h2>指标</h2>")
+        parts.append(f"<h2>{_e(t('指标', 'Metrics'))}</h2>")
         parts.append(_single_metrics_table(snap))
-        parts.append("<h2>环境与硬件</h2>")
+        parts.append(f"<h2>{_e(t('环境与硬件', 'Environment & Hardware'))}</h2>")
         env_rows = [
             ("python", snap.env.python),
             ("platform", snap.env.platform),
-            ("commit", snap.git.commit_short or ("非 git 仓库" if not snap.git.is_repo else "-")),
+            ("commit", snap.git.commit_short or (t("非 git 仓库", "not a git repo") if not snap.git.is_repo else "-")),
             ("branch", snap.git.branch),
             ("dirty", "yes" if snap.git.dirty else "no"),
             ("cpu", f"{snap.hardware.cpu} x{snap.hardware.cpu_count}"),
             ("ram", f"{snap.hardware.ram_gb} GB" if snap.hardware.ram_gb else "-"),
-            ("gpu", ", ".join(g.get("name", "?") for g in snap.hardware.gpus) or "未检测到"),
+            ("gpu", ", ".join(g.get("name", "?") for g in snap.hardware.gpus) or t("未检测到", "not detected")),
         ]
         body = "".join(
             f"<tr><td class='mono'>{_e(k)}</td><td>{_e(v)}</td></tr>" for k, v in env_rows
         )
         parts.append(f"<table>{body}</table>")
 
-    parts.append(
-        f"<footer>由 labsnap {_e(snap.labsnap_version or '?')} 生成 · {_e(now)} · "
-        "本报告不含结论，只呈现事实：指标涨跌方向不代表好坏，请结合你的指标含义自行判断。</footer>"
+    footer_text = t(
+        "本报告不含结论，只呈现事实：指标涨跌方向不代表好坏，请结合你的指标含义自行判断。",
+        "This report states facts only: up/down arrows do not imply good/bad — interpret them in context.",
     )
+    if get_lang() == "en":
+        footer = (f"Generated by labsnap {_e(snap.labsnap_version or '?')} · {_e(now)} · {_e(footer_text)}")
+    else:
+        footer = f"由 labsnap {_e(snap.labsnap_version or '?')} 生成 · {_e(now)} · {_e(footer_text)}"
+    parts.append(f"<footer>{footer}</footer>")
 
+    html_lang = "en" if get_lang() == "en" else "zh-CN"
     return (
-        "<!doctype html>\n<html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        f"<!doctype html>\n<html lang=\"{html_lang}\"><head><meta charset=\"utf-8\">"
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
         f"<title>labsnap · {html.escape(title)}</title>"
         f"<style>{_CSS}</style></head><body><div class=\"wrap\">"

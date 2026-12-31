@@ -87,11 +87,14 @@ def _std_text(row: AggRow) -> str:
 
 
 def to_text(rows: Sequence[AggRow], ids: Sequence[str]) -> str:
-    lines = [f"聚合 {len(ids)} 个快照："]
+    from .i18n import t
+
+    lines = [t(f"聚合 {len(ids)} 个快照：", f"Aggregating {len(ids)} snapshots:")]
     lines += [f"  {run_id}" for run_id in ids]
     lines.append("")
 
-    headers = ["指标", "n", "均值", "标准差", "最小", "最大"]
+    headers = [t("指标", "metric"), "n", t("均值", "mean"), t("标准差", "std"),
+               t("最小", "min"), t("最大", "max")]
     table = [[r.key, str(r.n), _num(r.mean), _std_text(r), _num(r.min), _num(r.max)] for r in rows]
     widths = [max(len(headers[i]), *(len(row[i]) for row in table)) if table else len(headers[i])
               for i in range(len(headers))]
@@ -101,7 +104,7 @@ def to_text(rows: Sequence[AggRow], ids: Sequence[str]) -> str:
     for row in table:
         lines.append("  ".join(c.ljust(w) for c, w in zip(row, widths)))
     if not rows:
-        lines.append("（这些快照里没有数值指标）")
+        lines.append(t("（这些快照里没有数值指标）", "(no numeric metrics in these snapshots)"))
     return "\n".join(lines)
 
 
