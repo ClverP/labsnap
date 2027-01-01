@@ -485,6 +485,22 @@ class TestRerun(CliTestBase):
         self.assertEqual(r.returncode, 2)
 
 
+    def test_show_broken_snapshot_is_readable_error(self):
+        # v0.15：结构损坏的快照给出可读报错 + 退出码 2，不甩 traceback
+        snap_dir = self.work / ".labsnap" / "20260101-000000-aaaaaa"
+        snap_dir.mkdir(parents=True)
+        (snap_dir / "snapshot.json").write_text(
+            json.dumps({"schema_version": 1, "run": {"id": "x", "status": "success"},
+                        "metrics": {"data": [1, 2]}, "tb": {}}),
+            encoding="utf-8",
+        )
+        r = self.cli("show", "20260101")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("快照损坏", r.stderr)
+        self.assertIn("metrics.data", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+
 class TestPrune(CliTestBase):
     def _make_snapshot(self, run_id: str, *, status: str, started_at: str, pid: int | None = None) -> None:
         snap = Snapshot(run=RunInfo(id=run_id, status=status, started_at=started_at, command=["x"], pid=pid))

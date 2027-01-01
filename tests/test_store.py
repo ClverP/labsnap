@@ -18,7 +18,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from labsnap import store  # noqa: E402
-from labsnap.schema import SCHEMA_VERSION, RunInfo, Snapshot  # noqa: E402
+from labsnap.schema import SCHEMA_VERSION, RunInfo, Snapshot, SnapshotTypeError  # noqa: E402
+from typing import Any  # noqa: E402
 
 
 class TestRunId(unittest.TestCase):
@@ -154,6 +155,53 @@ class TestRecordedProcessAlive(unittest.TestCase):
     def test_none_and_negative_are_dead(self):
         self.assertFalse(store.recorded_process_alive(None, store.iso(store.utc_now())))
         self.assertFalse(store.recorded_process_alive(-1, store.iso(store.utc_now())))
+
+
+class TestSchemaValidation(unittest.TestCase):
+    """v0.15：未知字段继续宽容（前向兼容），已知字段结构严格 —— 损坏要报错而不是炸 traceback。"""
+
+    def _raw(self, **overrides: Any) -> dict[str, Any]:
+        base = Snapshot(run=RunInfo(id="x")).to_dict()
+        base.update(overrides)
+        return base
+
+    def test_valid_snapshot_loads(self):
+        snap = Snapshot.from_dict(self._raw())
+        self.assertEqual(snap.run.id, "x")
+
+    def test_unknown_field_still_tolerated(self):
+        raw = self._raw(future_field=1)
+        raw["run"]["future_run_field"] = 2
+        snap = Snapshot.from_dict(raw)
+        self.assertEqual(snap.run.id, "x")
+
+    def test_metrics_data_list_raises(self):
+        # 真实损坏形态：metrics.data 被改成数组 —— 旧版会在 show/diff 深处 AttributeError
+        with self.assertRaises(SnapshotTypeError) as ctx:
+            Snapshot.from_dict(self._raw(metrics={"data": [1, 2]}))
+        self.assertIn("metrics.data", str(ctx.exception))
+
+    def test_run_section_not_dict_raises(self):
+        # run 被写成字符串：旧版会静默吞成空 RunInfo（伪装成 running 孤儿）
+        with self.assertRaises(SnapshotTypeError) as ctx:
+            Snapshot.from_dict(self._raw(run="junk"))
+        self.assertIn("RunInfo", str(ctx.exception))
+
+    def test_wrong_scalar_type_raises(self):
+        with self.assertRaises(SnapshotTypeError):
+            Snapshot.from_dict(self._raw(run={"id": "x", "exit_code": "zero"}))
+
+    def test_scalars_with_non_dict_entry_raises(self):
+        with self.assertRaises(SnapshotTypeError) as ctx:
+            Snapshot.from_dict(self._raw(tb={"scalars": {"loss": "not-a-dict"}}))
+        self.assertIn("tb.scalars", str(ctx.exception))
+
+    def test_all_problems_listed_at_once(self):
+        raw = self._raw(metrics={"data": 5}, config={"data": [1]})
+        with self.assertRaises(SnapshotTypeError) as ctx:
+            Snapshot.from_dict(raw)
+        self.assertIn("metrics.data", str(ctx.exception))
+        self.assertIn("config.data", str(ctx.exception))
 
 
 class TestResolve(unittest.TestCase):

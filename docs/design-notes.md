@@ -54,6 +54,7 @@
 | 38 | 2027-01-01 | 真实 TF2 文件验证：packed int_val 和 tensor_content 字段号 4 都漏了 | 真 bug |
 | 39 | 2027-01-01 | LeRobot 没有公开回调 API：不做集成层，做“write_metrics + 样例” | 范围决策 |
 | 40 | 2027-01-02 | pid 复用误判：对比进程创建时刻与快照 started_at | 设计补全 |
+| 41 | 2027-01-02 | “宽容读”宽容的到底该是什么：未知字段宽容，已知结构严格 | 设计澄清 |
 
 ---
 
@@ -915,11 +916,37 @@ README 已知限制里挂着"TF2 tensor 路径只有合成字节测试，真实�
 
 ---
 
+## 41. "宽容读"宽容的到底该是什么：未知字段宽容，已知结构严格
+
+**现象**
+design-notes 第 9 条定过"宽容读、严格写"，但一直没说清"宽容"的边界。后果有两个真实炸点：
+1. `metrics.data` 被写成数组（手改 JSON 出错、或外部工具写坏）：`show` / `diff` / `report` 在深处 `AttributeError`，用户看到的是半屏 traceback 而不是"快照坏了"。
+2. `run` 字段被写成字符串：`_fill` 里 `not isinstance(data, dict)` 直接 `return cls()` —— 损坏被静默吞成空 RunInfo，`status` 回到默认值 `"running"`，**一个坏快照伪装成 running 孤儿**，比崩溃更危险。
+
+**原因**
+"宽容读" implementation 偷懒了：`_fill` 把"字段缺失"和"字段类型不对"用同一个分支吞掉。缺失该用默认值，类型不对该报错 —— 两者语义完全不同。
+
+**决定**
+- 新增 `SnapshotTypeError`；`_fill` 区分三种输入：`None`（缺失 → 默认值）、dict（正常）、其他（损坏 → 报错）。
+- `from_dict` 末尾跑 `_validate`：只查**会崩或会静默错乱**的已知容器字段（command / status / exit_code / pid / packages / env_vars / gpus / config.data / metrics.data / tb.files / tb.skipped / tb.scalars），问题一次性全列出，不做 fail-fast。
+- **不做值域校验**（status 枚举、duration 非负等）：那是写入方的责任，读取方只保证"后续代码不炸" —— 校验边界写死在 docstring 里。
+- CLI `main` 捕获 `SnapshotTypeError` → 可读报错 + 退出码 2，提示用 `ls`（损坏会标 broken）。`ls` 本来就宽捕获，保持不动。
+- 未知字段宽容完全不变（前向兼容的根基），schema_version 逻辑不变。
+
+**代价**
+- 手改快照 JSON 的人现在会在"载入"时就被拦住 —— 这是目的，不是代价。
+- `_validate` 与 dataclass 字段列表存在重复（新增字段要记得同步），用一条注释提醒；没有做"从 fields 元数据自动推导"的魔法，因为校验规则本来就带业务语义（str 的 dict、dict 的 list），推导不出来。
+
+**面试怎么讲**
+> "'宽容读'这条原则我执行了半年才想清楚它的边界：宽容的对象应该是未知字段（为了前向兼容），不是错误类型。把'缺失'和'损坏'用同一个静默分支吞掉，最坏的结果不是崩溃，是损坏数据伪装成合法状态 —— 一个坏快照变成 running 孤儿。修完的校验清单刻意只列'会崩或会错乱'的字段，值域留给写入方：读取方的校验边界是'保证后续代码不炸'，不是'保证数据有意义'。"
+
+---
+
 ## 待办：这些坑还留着
 
 - ~~`prune` 不能判断"进程是否还活着"~~ v0.14 起连 pid 复用也判得出（第 40 条）；macOS 拿不到进程创建时刻，退回纯存活判断
 - 从别的分支跑的实验，commit 可达性会误报（第 3 条）
-- 宽容读没有类型校验（第 9 条）
+- ~~宽容读没有类型校验~~ v0.15 起未知字段宽容、已知结构严格（第 41 条）；值域校验仍留给写入方
 - 只在 Windows + Git Bash 实测过，Ubuntu 只跑过 CI 测试（第 18 条已靠 CI 抓过问题）
 - 集成层已做 HF Trainer / Lightning（v0.10，仅 CPU 小模型验证）；LeRobot 明确不做回调层（v0.7.x 无公开 API，第 39 条），已验证 write_metrics 路径
 - TensorBoard 只读标量，且只认 `runs/` / `logs/` 下 3 层内、mtime >= 启动时刻的文件；W&B 事件文件不支持（第 24 条）

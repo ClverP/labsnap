@@ -19,6 +19,15 @@ from typing import Any
 SCHEMA_VERSION = 1
 
 
+class SnapshotTypeError(TypeError):
+    """快照已知字段的结构类型不对。
+
+    与"宽容读"不冲突：宽容的是**未知字段**（前向兼容），严格的是**已知字段的结构**
+    —— metrics.data 变成 list 这类损坏如果继续宽容，会在 show/diff/report 深处
+    以 AttributeError 的形式爆炸，或者 run 被静默吞成空对象（还挂着 running 孤儿）。
+    """
+
+
 @dataclass
 class GitInfo:
     """代码状态。dirty 时不记 diff 全文，只记哈希——避免仓库里塞大段 diff。"""
@@ -137,7 +146,7 @@ class Snapshot:
 
             print(f"[labsnap] warning: {msg}（尽力读取）", file=sys.stderr)
 
-        return cls(
+        snap = cls(
             schema_version=version if isinstance(version, int) else SCHEMA_VERSION,
             labsnap_version=raw.get("labsnap_version", ""),
             run=_fill(RunInfo, raw.get("run")),
@@ -148,14 +157,74 @@ class Snapshot:
             metrics=_fill(MetricsInfo, raw.get("metrics")),
             tb=_fill(TbInfo, raw.get("tb")),
         )
+        _validate(snap)
+        return snap
 
 
 def _fill(cls: type, data: Any):
-    """按 dataclass 已知字段过滤后构造，忽略未知字段（前向兼容）。"""
-    if not isinstance(data, dict):
+    """按 dataclass 已知字段过滤后构造。
+
+    未知字段忽略（前向兼容）；字段缺失用默认值；但"字段存在却不是 dict"
+    属于损坏，直接抛 SnapshotTypeError —— 静默吞成空对象会把损坏伪装成
+    "running 孤儿"，比报错更危险。
+    """
+    if data is None:
         return cls()
+    if not isinstance(data, dict):
+        raise SnapshotTypeError(f"{cls.__name__} 应为 dict，实际为 {_type_name(data)}")
     known = {f.name for f in dataclasses.fields(cls)}
     return cls(**{k: v for k, v in data.items() if k in known})
+
+
+def _type_name(value: Any) -> str:
+    return type(value).__name__
+
+
+def _validate(snap: Snapshot) -> None:
+    """已知字段的结构校验：只查"容器类型 + 会导致崩溃/静默错乱"的字段。
+
+    不做值域校验（status 是否合法枚举、duration 是否非负等）—— 那是写入方的
+    责任；读取方只保证"后续代码不会因为这些类型炸掉"。问题一次性全部列出，
+    不做 fail-fast，方便一次看清快照坏在哪。
+    """
+    problems: list[str] = []
+
+    def expect(cond: bool, msg: str) -> None:
+        if not cond:
+            problems.append(msg)
+
+    run = snap.run
+    expect(isinstance(run.command, list) and all(isinstance(c, str) for c in run.command),
+           f"run.command 应为字符串列表（实际 {_type_name(run.command)}）")
+    expect(isinstance(run.status, str),
+           f"run.status 应为字符串（实际 {_type_name(run.status)}）")
+    expect(run.exit_code is None or isinstance(run.exit_code, int),
+           f"run.exit_code 应为 int 或 null（实际 {_type_name(run.exit_code)}）")
+    expect(run.pid is None or isinstance(run.pid, int),
+           f"run.pid 应为 int 或 null（实际 {_type_name(run.pid)}）")
+
+    expect(isinstance(snap.env.packages, dict) and
+           all(isinstance(k, str) and isinstance(v, str) for k, v in snap.env.packages.items()),
+           f"env.packages 应为字符串字典（实际 {_type_name(snap.env.packages)}）")
+    expect(isinstance(snap.env.env_vars, dict) and
+           all(isinstance(k, str) and isinstance(v, str) for k, v in snap.env.env_vars.items()),
+           f"env.env_vars 应为字符串字典（实际 {_type_name(snap.env.env_vars)}）")
+    expect(isinstance(snap.hardware.gpus, list) and all(isinstance(g, dict) for g in snap.hardware.gpus),
+           f"hardware.gpus 应为对象数组（实际 {_type_name(snap.hardware.gpus)}）")
+    expect(isinstance(snap.config.data, dict),
+           f"config.data 应为 dict（实际 {_type_name(snap.config.data)}）")
+    expect(isinstance(snap.metrics.data, dict),
+           f"metrics.data 应为 dict（实际 {_type_name(snap.metrics.data)}）")
+    expect(isinstance(snap.tb.files, list) and all(isinstance(f, str) for f in snap.tb.files),
+           f"tb.files 应为字符串数组（实际 {_type_name(snap.tb.files)}）")
+    expect(isinstance(snap.tb.skipped, list) and all(isinstance(f, str) for f in snap.tb.skipped),
+           f"tb.skipped 应为字符串数组（实际 {_type_name(snap.tb.skipped)}）")
+    scalars = snap.tb.scalars
+    expect(isinstance(scalars, dict) and all(isinstance(v, dict) for v in scalars.values()),
+           f"tb.scalars 应为对象字典（实际 {_type_name(scalars)}）")
+
+    if problems:
+        raise SnapshotTypeError("快照结构损坏：" + "；".join(problems))
 
 
 def effective_metrics(snap: "Snapshot") -> dict[str, Any]:

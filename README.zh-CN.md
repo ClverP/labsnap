@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.14.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.15.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 40 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 41 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -369,7 +369,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**232 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**240 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -392,6 +392,7 @@ mypy
 - **v0.12.1（已完成）** `tb` 标量解析器用真实 TensorBoard 2.22 writer 产物验证（`scripts/verify_tb_real.py`）—— 真实文件立刻暴露并修复了两处缺口：打包的 `int_val`/`int64_val`（proto3 把 repeated 整数打包成一段 bytes）和 `tensor_content`（字段号 4）
 - **v0.13（已完成）** `show` 对 running 快照显示 pid 与存活状态；文档化 LeRobot 的诚实集成路径（v0.7.x 无公开回调 API —— 在自己的循环里调 `write_metrics()`），并给出 CPU 真实验证样例（`examples/lerobot_minimal.py`）
 - **v0.14（已完成）** 修复 pid 复用误判：存活检查现在会对比进程创建时刻与快照 `started_at`（Windows `GetProcessTimes`、Linux `/proc`，macOS 退回纯存活判断），被复用的 pid 不再让孤儿快照永远清不掉；`show` / `prune` 能区分"已退出"和"pid 被复用"两种残留
+- **v0.15（已完成）** 损坏快照大声且可读地失败：未知字段依旧宽容（前向兼容不变），但已知字段结构坏了（比如 `metrics.data` 变数组、`run` 变字符串）会一次性列出所有问题并给出可读报错，而不是在 `show`/`diff` 深处甩 AttributeError，或者更糟 —— `run` 被静默吞空伪装成 running 孤儿
 - **v0.14（候选，未承诺）**
   - 可选：其他框架在暴露公开回调 API 后再做集成
 

@@ -42,7 +42,7 @@ from .diff import DiffResult, diff_mapping, diff_snapshots, filter_sections, for
 from .doctor import has_failure, run_checks
 from .export import write_export
 from .report import render_report
-from .schema import RunInfo, Snapshot, effective_metrics
+from .schema import RunInfo, Snapshot, SnapshotTypeError, effective_metrics
 from .verify import verify_snapshot
 
 # commit 失效时的提示文案，show / diff 共用（函数内取当前语言，避免 import 时固化）
@@ -1155,6 +1155,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     except store.AmbiguousRunId as exc:
         print(t(f"[labsnap] id 有歧义：{exc}", f"[labsnap] ambiguous id: {exc}"), file=sys.stderr)
+        return 2
+    except SnapshotTypeError as exc:
+        print(t(f"[labsnap] 快照损坏：{exc}\n用 labsnap ls 查看（损坏的会标为 broken）。",
+                f"[labsnap] corrupt snapshot: {exc}\nUse `labsnap ls` (corrupt ones are marked broken)."),
+              file=sys.stderr)
         return 2
     except FileNotFoundError as exc:
         print(t(f"[labsnap] 命令不存在：{exc}", f"[labsnap] command not found: {exc}"), file=sys.stderr)
