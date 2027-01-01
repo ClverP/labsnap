@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.11.1**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.12.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 36 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 37 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -369,7 +369,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**214 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**223 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -388,7 +388,8 @@ mypy
 - **v0.10.1（已完成）** 上次运行残留的 `metrics.json` 不再被算到没写指标的运行头上
 - **v0.11（已完成）** CLI 双语：支持 `--lang zh|en`（子命令前后均可）和 `LABSNAP_LANG` 环境变量，默认中文不变；覆盖全部 13 个子命令输出、`doctor`/`verify` 明细、错误提示、HTML 报告与 `init --lang en` 的英文配置注释
 - **v0.11.1（已完成）** 快照列表改按快照 mtime 排序，不再按目录名：同一秒内连跑两次时 `latest` / 无参 `diff` / `ls` 也能按真实先后排（原来随机 6 位 hex 让同秒顺序靠运气）；`export` 脱敏补上 Git Bash 盘符路径（`/e/...`），关闭 design-notes 第 14 条遗留的已知缺口
-- **v0.12（候选，未承诺）**
+- **v0.12（已完成）** 快照记录包装进程 pid：`prune` 对进程还活着的快照一律不删（`--force` 也不删），pid 已退出的立即可清理；`ls` 用 `running*` 标记疑似残留、活进程显示普通 `running`；`doctor` 把"进行中"和"中断残留"分开报告
+- **v0.13（候选，未承诺）**
   - 可选：LeRobot 或其他框架回调（未做：需装重依赖 + 真实数据集才能诚实验证）
 
 ## 已知限制
@@ -397,7 +398,7 @@ mypy
 - TensorBoard 自动采集只认 mtime >= 启动时刻的文件（不给容差），启动前就写好的文件按设计不读；`tb_dirs` 下超过 3 层目录、超过 20 个文件、单文件超过 256 MB 的会跳过并列在 `tb.skipped`
 - `tb` 用 `tensorboardX` 写出的真实文件验证过（simple_value 路径）；TF2 `tensor` 路径只有合成字节测试，真实 TF2 文件未验证
 - 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测（但 CI 在 ubuntu 上跑通了测试）
-- 中断（Ctrl+C）时会留下 `status=running` 的快照；`prune` 只能按"开始时间超过 N 分钟"判断，**不能确认进程是否还活着**（没有记 pid）
+- 中断（Ctrl+C）时会留下 `status=running` 的快照；v0.12 起快照记录 pid，`prune` / `doctor` / `ls` 会检查该进程是否还活着（pid 可能被系统回收复用，极端情况下死实验会被当成活着 —— 方向安全：跳过不删）
 - 不是 git 仓库时（或没有 commit 时），`verify` 会判不可重放 —— 这是真的不可追溯，不是误报
 - 快照记录的 commit 如果因为重写历史而失效，`show` / `verify` 会告警，但无法自动修复锚点
 - `rerun` 的比对是逐指标数值比对（默认要求完全一致，可给 `--tol`），不做统计检验；且 `rerun` 会生成一条新快照，不会覆盖原记录

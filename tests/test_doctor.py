@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -47,8 +48,9 @@ class DoctorTestBase(unittest.TestCase):
             lines.append(f"env_whitelist = [{quoted}]")
         (self.root / "labsnap.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    def add_snapshot(self, run_id: str, *, status: str = "success", commit: str | None = None) -> None:
-        snap = Snapshot(run=RunInfo(id=run_id, status=status))
+    def add_snapshot(self, run_id: str, *, status: str = "success", commit: str | None = None,
+                     pid: int | None = None) -> None:
+        snap = Snapshot(run=RunInfo(id=run_id, status=status, pid=pid))
         snap.git.commit = commit
         store.save_snapshot(self.root, ".labsnap", snap)
 
@@ -112,6 +114,27 @@ class TestChecks(DoctorTestBase):
         self.write_config()
         self.add_snapshot("20261214-000000-aaaaaa", status="success")
         self.assertEqual(_levels(run_checks(self.root, load_config(self.root)))["中断残留"], "ok")
+
+    def test_alive_pid_is_in_progress_not_orphan(self):
+        # v0.12：pid 还活着 → "进行中"（ok），不算中断残留
+        self.write_gitignore(".labsnap/\n")
+        self.write_config()
+        self.add_snapshot("20261214-000000-aaaaaa", status="running", pid=os.getpid())
+        findings = run_checks(self.root, load_config(self.root))
+        levels = _levels(findings)
+        self.assertEqual(levels["进行中"], "ok")
+        self.assertEqual(levels["中断残留"], "ok")
+
+    def test_dead_pid_is_orphan(self):
+        self.write_gitignore(".labsnap/\n")
+        self.write_config()
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        self.add_snapshot("20261214-000000-aaaaaa", status="running", pid=p.pid)
+        findings = run_checks(self.root, load_config(self.root))
+        levels = _levels(findings)
+        self.assertEqual(levels["中断残留"], "warn")
+        self.assertNotIn("进行中", levels)
 
 
 class TestCommitAnchor(DoctorTestBase):

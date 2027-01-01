@@ -157,6 +157,22 @@ class TestLsShow(CliTestBase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("SUCCESS", result.stdout.upper())
 
+    def test_ls_distinguishes_live_and_dead_running(self):
+        # v0.12：活 pid → running；死 pid → running*（可能残留）
+        live = Snapshot(run=RunInfo(id="20260101-000000-aaaaaa", status="running",
+                                    command=["x"], pid=os.getpid()))
+        store.save_snapshot(self.work, ".labsnap", live)
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        dead = Snapshot(run=RunInfo(id="20260101-000000-bbbbbb", status="running",
+                                    command=["x"], pid=p.pid))
+        store.save_snapshot(self.work, ".labsnap", dead)
+        r = self.cli("ls")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # "running" 是 "running*" 的前缀，用带空格的形式区分活/死两行
+        self.assertIn("running ", r.stdout)
+        self.assertIn("running*", r.stdout)
+
     def test_ls_on_empty_project(self):
         empty = Path(tempfile.mkdtemp())
         try:
@@ -442,8 +458,8 @@ class TestRerun(CliTestBase):
 
 
 class TestPrune(CliTestBase):
-    def _make_snapshot(self, run_id: str, *, status: str, started_at: str) -> None:
-        snap = Snapshot(run=RunInfo(id=run_id, status=status, started_at=started_at, command=["x"]))
+    def _make_snapshot(self, run_id: str, *, status: str, started_at: str, pid: int | None = None) -> None:
+        snap = Snapshot(run=RunInfo(id=run_id, status=status, started_at=started_at, command=["x"], pid=pid))
         store.save_snapshot(self.work, ".labsnap", snap)
 
     def _exists(self, run_id: str) -> bool:
@@ -480,6 +496,31 @@ class TestPrune(CliTestBase):
         r = self.cli("prune")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("无需清理", r.stdout)
+
+    def test_alive_pid_is_never_deleted_even_with_force(self):
+        # v0.12：pid 还活着 → prune 一律不删（--force 也不删）。
+        # 用测试进程自己的 pid：CLI 是测试进程的子进程，父进程必然活着。
+        self._make_snapshot("20260101-000000-aaaaaa", status="running",
+                            started_at="2026-01-01T00:00:00Z", pid=os.getpid())
+        r = self.cli("prune", "--force")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("仍在运行", r.stdout)
+        self.assertTrue(self._exists("20260101-000000-aaaaaa"))
+
+    def test_dead_pid_is_prunable_regardless_of_age(self):
+        # pid 已退出 → 立即视为残留，不受 --older-than 默认 60 分钟限制
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        self._make_snapshot("20260101-000000-aaaaaa", status="running",
+                            started_at=store.iso(store.utc_now()), pid=p.pid)
+        dry = self.cli("prune")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("进程已退出", dry.stdout)
+        self.assertIn("20260101-000000-aaaaaa", dry.stdout)
+        self.assertTrue(self._exists("20260101-000000-aaaaaa"))
+        r = self.cli("prune", "--force")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self._exists("20260101-000000-aaaaaa"))
 
 
 class TestAgg(CliTestBase):

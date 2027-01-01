@@ -50,6 +50,7 @@
 | 34 | 2026-12-31 | CLI 双语：为什么用 `t(中, 英)` 内联，而不是 key 字典表 | 架构取舍 |
 | 35 | 2027-01-01 | 测试绕过去的同秒排序，产品层 `list_run_ids` 一直留着 | 真 bug |
 | 36 | 2027-01-01 | 脱敏残余缺口：Git Bash 的 `/e/...` 盘符写法（关闭第 14 条遗留）| 真 bug |
+| 37 | 2027-01-01 | prune 不能确认进程是否活着：记 pid + 只查询不杀 | 设计补全 |
 
 ---
 
@@ -814,9 +815,33 @@ v0.11.1 修复 `list_run_ids` 后，CI 又连着暴露了两层同类问题：
 
 ---
 
+## 37. prune 不能确认进程是否活着：记 pid + 只查询不杀
+
+**现象**
+待办清单第一条：`prune` 只能按"开始时间超过 N 分钟"猜 running 快照是不是残留，**不能确认进程是否还活着**。极端情况：一个跑了 2 小时的实验，中途你想 `prune --force` 清旧的，它会把正在跑的实验也列出来。`ls` 的 `running*` 标记也只能靠猜。
+
+**原因**
+v0.1 起快照就没记 pid。当时的理由是"判断进程存活是平台相关的脏活"。拖着不做的结果是：prune 的语义永远建立在猜测上，只能靠 `--older-than` 兜底。
+
+**决定**
+- `RunInfo` 增加可选字段 `pid`（字段只增不改，不升 schema 版本，旧快照 `_fill` 自动补 None）。记的是 **labsnap 包装进程自己的 pid**（`os.getpid()`），不是子进程的 —— 两阶段写入发生在 spawn 子进程之前，那一刻子进程 pid 还不存在；而"包装进程活着 ⇔ 实验在跑"是等价的。
+- `store.process_alive(pid)`：Windows 走 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetExitCodeProcess`（STILL_ACTIVE=259）；**不能用 `os.kill(pid, 0)`** —— Windows 的 `os.kill` 对其他信号走 `TerminateProcess`，sig=0 会真的把进程杀掉。POSIX 走标准 `os.kill(pid, 0)`。
+- `prune`：pid 活着 → 一律跳过（`--force` 也不删）；pid 已退出 → 立即可清理（不再受 `--older-than` 限制）；无 pid（v0.12 前的旧快照）→ 退回超时判断。
+- `doctor`：活 pid 报"进行中"（ok），死 pid / 无 pid 报"中断残留"（warn），分开说。
+- `ls`：活 pid 显示普通 `running`，死 pid / 无 pid 显示 `running*`。
+
+**代价**
+- pid 会被系统回收复用：死实验的 pid 被新进程占用时会误判为"活着"而跳过清理 —— 方向安全（宁可漏删，不可误删），写进帮助文本和 README 已知限制。
+- Windows 的存活查询用 ctypes，是本项目第一段平台相关代码；Linux 侧靠 CI 测试覆盖。
+
+**面试怎么讲**
+> "待办清单上挂了半年的'prune 不能确认进程存活'，解法其实两层：一层是数据（快照记 pid），一层是平台知识（Windows 上 os.kill(pid, 0) 是真杀进程，不是探测 —— 必须走 OpenProcess 只查询）。跳过优于误删的取舍让 pid 复用这个已知坑变成了安全方向的误报。"
+
+---
+
 ## 待办：这些坑还留着
 
-- `prune` 不能判断"进程是否还活着"（没记 pid）—— 目前只按 started_at 超过 N 分钟判断；`doctor` 也会列出 running 项
+- ~~`prune` 不能判断"进程是否还活着"~~ v0.12 已记 pid 并只查询不杀（第 37 条）；残余风险：pid 被系统复用时会误判为活而跳过清理
 - 从别的分支跑的实验，commit 可达性会误报（第 3 条）
 - 宽容读没有类型校验（第 9 条）
 - 只在 Windows + Git Bash 实测过，Ubuntu 只跑过 CI 测试（第 18 条已靠 CI 抓过问题）

@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -174,3 +175,39 @@ def resolve_run_id(project_root: Path | str, store_dir: str, ref: str) -> str:
     raise AmbiguousRunId(
         t(f"{ref!r} 有 {len(matches)} 个候选，请多给几位：", f"{ref!r} is ambiguous ({len(matches)} matches); give more chars: ") + ", ".join(matches[:5])
     )
+
+
+def process_alive(pid: int | None) -> bool:
+    """判断进程是否还活着（纯标准库）。
+
+    Windows 不能用 os.kill(pid, 0)：Windows 的 os.kill 对其他信号走 TerminateProcess，
+    sig=0 会真的把进程杀掉。必须走 OpenProcess 只查询、不杀。
+    POSIX 的 os.kill(pid, 0) 是标准的存在性探测（不产生任何信号）。
+    已知局限：pid 可能被系统回收复用，极端情况下死进程会被误判为活 —— 方向安全
+    （宁可跳过不删，不误删运行中的实验）。
+    """
+    if not pid or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == STILL_ACTIVE
+            return True
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True

@@ -103,6 +103,28 @@ class TestSnapshotSchema(unittest.TestCase):
             Snapshot.from_dict({"schema_version": 999}, strict=True)
 
 
+class TestProcessAlive(unittest.TestCase):
+    def test_current_process_is_alive(self):
+        self.assertTrue(store.process_alive(os.getpid()))
+
+    def test_none_zero_negative_are_dead(self):
+        self.assertFalse(store.process_alive(None))
+        self.assertFalse(store.process_alive(0))
+        self.assertFalse(store.process_alive(-5))
+
+    def test_exited_process_is_dead(self):
+        import subprocess
+        import sys
+
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        self.assertFalse(store.process_alive(p.pid))
+
+    def test_nonexistent_pid_is_dead(self):
+        # 一个几乎不可能存在的 pid；Windows OpenProcess 返回 0，POSIX 抛 ProcessLookupError
+        self.assertFalse(store.process_alive(2_000_000_000))
+
+
 class TestResolve(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())

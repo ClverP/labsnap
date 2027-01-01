@@ -69,6 +69,7 @@ class RunInfo:
     exit_code: int | None = None
     status: str = "running"  # running | success | failed
     note: str = ""
+    pid: int | None = None  # labsnap 包装进程的 pid；running 快照用它判断"是否真的还在跑"
 
 
 @dataclass

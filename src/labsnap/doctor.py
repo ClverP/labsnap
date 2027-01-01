@@ -190,15 +190,27 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
     total_n = len(store.list_run_ids(root, cfg.store_dir))
     findings.append(Finding("ok", t("快照", "snapshots"), t(f"共 {total_n} 个", f"{total_n} total")))
 
-    running = [run_id for run_id, snap in recent if snap.run.status == "running"]
-    if running:
-        preview = t("、", ", ").join(running[:3]) + ("…" if len(running) > 3 else "")
+    running = [(run_id, snap) for run_id, snap in recent if snap.run.status == "running"]
+    # pid 还活着的是"正在进行"，不是残留 —— doctor 要把这两种情况分开说
+    alive_ids = {rid for rid, snap in running if snap.run.pid and store.process_alive(snap.run.pid)}
+    if alive_ids:
+        alive_runs = [(rid, snap.run.pid) for rid, snap in running if rid in alive_ids]
+        preview = t("、", ", ").join(f"{rid} (pid {pid})" for rid, pid in alive_runs[:3])
+        preview += t("…", "...") if len(alive_runs) > 3 else ""
+        findings.append(
+            Finding("ok", t("进行中", "in progress"),
+                    t(f"{len(alive_runs)} 个实验正在运行：{preview}",
+                      f"{len(alive_runs)} experiment(s) currently running: {preview}"))
+        )
+    dead_running = [rid for rid, _snap in running if rid not in alive_ids]
+    if dead_running:
+        preview = t("、", ", ").join(dead_running[:3]) + (t("…", "...") if len(dead_running) > 3 else "")
         findings.append(
             Finding(
                 "warn",
                 t("中断残留", "orphan runs"),
-                t(f"{len(running)} 个快照停在 running（可能是被中断或崩溃的实验）：{preview}",
-                  f"{len(running)} snapshot(s) still marked running (interrupted or crashed?): {preview}"),
+                t(f"{len(dead_running)} 个快照停在 running（可能是被中断或崩溃的实验）：{preview}",
+                  f"{len(dead_running)} snapshot(s) still marked running (interrupted or crashed?): {preview}"),
                 t("确认没有进程在跑之后用 labsnap prune 清理（默认只列出，加 --force 才删）",
                   "once no process is running, clean with `labsnap prune` (dry-run by default; --force deletes)"),
             )

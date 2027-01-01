@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -184,6 +185,9 @@ def _run_and_record(
         cwd=redact_path(str(cwd), root) if cfg.redact else str(cwd),
         started_at=store.iso(store.utc_now()),
         note=note,
+        # 记包装进程自己的 pid：只要 labsnap run 还活着，实验就在跑。
+        # prune / doctor / ls 靠它区分"正在跑"和"残留"（v0.12 之前只能按超时猜）。
+        pid=os.getpid(),
     )
     snap.git = collect_git(root)
     snap.env = collect_env(root, cfg)
@@ -357,12 +361,17 @@ def _parse_started(started_at: str):
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
-    """列出/清理停在 running 的孤儿快照。默认 dry-run；--force 才真删。"""
+    """列出/清理停在 running 的孤儿快照。默认 dry-run；--force 才真删。
+
+    v0.12 起快照记录包装进程的 pid：进程还在跑的一律不删（--force 也不删），
+    避免"把正在跑的实验当残留删了"。没有 pid 的旧快照退回"按开始时间超时"判断。
+    """
     root = find_project_root()
     cfg = load_config(root)
     now = store.utc_now()
 
-    orphans: list[tuple[str, float]] = []
+    orphans: list[tuple[str, float, str]] = []  # (run_id, 已等待分钟数, 原因)
+    alive: list[tuple[str, int]] = []  # (run_id, pid)
     for run_id in store.list_run_ids(root, cfg.store_dir):
         try:
             snap = store.load_snapshot(root, cfg.store_dir, run_id)
@@ -370,21 +379,39 @@ def cmd_prune(args: argparse.Namespace) -> int:
             continue
         if snap.run.status != "running":
             continue
+        pid = snap.run.pid
+        if pid and store.process_alive(pid):
+            alive.append((run_id, pid))
+            continue
         started = _parse_started(snap.run.started_at)
         age_min = (now - started).total_seconds() / 60 if started else float("inf")
-        if age_min >= args.older_than:
-            orphans.append((run_id, age_min))
+        if pid:
+            # 有 pid 且进程已退出：不管等多久都是残留，立即可清理
+            orphans.append((run_id, age_min, t("进程已退出", "process has exited")))
+        elif age_min >= args.older_than:
+            orphans.append((run_id, age_min, t(
+                f"没有 pid 记录（旧版本快照），开始已超过 {args.older_than:g} 分钟",
+                f"no pid recorded (pre-v0.12 snapshot); started over {args.older_than:g} min ago",
+            )))
+
+    if alive:
+        preview = t("、", ", ").join(f"{rid} (pid {p})" for rid, p in alive[:3])
+        preview += t("…", "...") if len(alive) > 3 else ""
+        print(t(f"{len(alive)} 个 running 快照的进程仍在运行，不清理：{preview}",
+                f"{len(alive)} running snapshot(s) still have a live process, skipping: {preview}"))
 
     if not orphans:
-        print(t(f"没有超过 {args.older_than:g} 分钟仍停在 running 的快照，无需清理。",
-                f"no snapshots stuck in running for more than {args.older_than:g} minutes; nothing to clean."))
+        if not alive:
+            print(t(f"没有超过 {args.older_than:g} 分钟仍停在 running 的快照，无需清理。",
+                    f"no snapshots stuck in running for more than {args.older_than:g} minutes; nothing to clean."))
         return 0
 
-    print(t(f"停在 running 且超过 {args.older_than:g} 分钟的快照（{len(orphans)} 个）：",
-            f"Snapshots stuck in running for over {args.older_than:g} minutes ({len(orphans)}):"))
-    for run_id, age in orphans:
-        age_text = t("开始时间未知", "unknown start time") if age == float("inf") else t(f"已 {age:.0f} 分钟", f"{age:.0f} min ago")
-        print(t(f"  {run_id}  （{age_text}）", f"  {run_id}  ({age_text})"))
+    print(t(f"可清理的 running 孤儿快照（{len(orphans)} 个）：",
+            f"Prunable orphaned running snapshots ({len(orphans)}):"))
+    for run_id, age, reason in orphans:
+        age_text = (t("开始时间未知", "unknown start time") if age == float("inf")
+                    else t(f"已 {age:.0f} 分钟", f"{age:.0f} min ago"))
+        print(t(f"  {run_id}  （{age_text}；{reason}）", f"  {run_id}  ({age_text}; {reason})"))
 
     if not args.force:
         print(t("\ndry-run：没有删除任何东西。确认这些实验都不再需要后加 --force。",
@@ -393,7 +420,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
 
     runs_root = store.runs_root(root, cfg.store_dir).resolve()
     removed = 0
-    for run_id, _ in orphans:
+    for run_id, _, _ in orphans:
         target = store.run_dir(root, cfg.store_dir, run_id)
         # 守卫：只能删 .labsnap 下直接一层的 run 目录，别的一律不碰
         try:
@@ -432,7 +459,11 @@ def cmd_ls(args: argparse.Namespace) -> int:
             continue
         status = snap.run.status
         if status == "running":
-            status = "running*"  # * 表示可能已崩溃，进程没正常收尾
+            # 有 pid 且进程还活着 → 真在跑；pid 已死或没记录 pid → 大概率残留（*）
+            if snap.run.pid and store.process_alive(snap.run.pid):
+                status = "running"
+            else:
+                status = "running*"  # * 表示可能已崩溃，进程没正常收尾
         rows.append(
             [
                 run_id,
@@ -1010,12 +1041,15 @@ def build_parser() -> argparse.ArgumentParser:
         "prune",
         help=t("列出/删除停在 running 的孤儿快照（默认 dry-run，--force 才删）",
                "list/delete orphaned running snapshots (dry-run by default; --force deletes)"),
-        description=t("只动 .labsnap 下直接一层的 run 目录；默认不删除任何东西。",
-                      "Only touches direct run subdirectories of .labsnap; deletes nothing by default."),
+        description=t("只动 .labsnap 下直接一层的 run 目录；默认不删除任何东西。"
+                      "进程仍在运行的快照一律不删（--force 也不删）。",
+                      "Only touches direct run subdirectories of .labsnap; deletes nothing by default. "
+                      "Snapshots with a live process are never deleted, even with --force."),
     )
     p_prune.add_argument("--force", action="store_true", help=t("真正删除（默认只列出）", "actually delete (default is list only)"))
     p_prune.add_argument("--older-than", type=float, default=60.0,
-                         help=t("只处理开始时间超过 N 分钟的 running 快照（默认 60）", "only consider running snapshots started over N minutes ago (default: 60)"))
+                         help=t("只对没有 pid 记录的旧快照生效：开始超过 N 分钟才处理（默认 60）",
+                                "only applies to pre-v0.12 snapshots without a pid: consider running snapshots older than N minutes (default: 60)"))
     p_prune.set_defaults(handler=cmd_prune)
 
     p_agg = sub.add_parser(
