@@ -610,13 +610,15 @@ def cmd_diff(args: argparse.Namespace) -> int:
         id_a = store.resolve_run_id(root, cfg.store_dir, args.a or "latest")
         id_b = store.resolve_run_id(root, cfg.store_dir, args.b)
     elif args.a:
-        # 只给一个：拿它和"前一次"比，省得每次敲两串 id
+        # 只给一个：拿它和"前一次"比，省得每次敲两串 id。
+        # ids 现在按快照 mtime 倒序（真实时间序），"前一次"就是列表里它后面那个。
+        # 不能再用 `i < id_b` 字符串比较 —— 同秒 run id 的字典序与时间序无关（design-notes #35）。
         id_b = store.resolve_run_id(root, cfg.store_dir, args.a)
-        older = [i for i in ids if i < id_b]
-        if not older:
+        pos = ids.index(id_b)
+        if pos + 1 >= len(ids):
             raise LabsnapError(t(f"{id_b} 已经是最早的一次快照，没有更早的可对比",
                                  f"{id_b} is already the earliest snapshot; nothing earlier to compare with"))
-        id_a = older[0]
+        id_a = ids[pos + 1]
     else:
         if len(ids) < 2:
             raise LabsnapError(t("至少需要两次快照才能对比，先多跑一次实验",
