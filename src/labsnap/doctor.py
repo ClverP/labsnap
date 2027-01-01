@@ -211,8 +211,8 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
                 t("中断残留", "orphan runs"),
                 t(f"{len(dead_running)} 个快照停在 running（可能是被中断或崩溃的实验）：{preview}",
                   f"{len(dead_running)} snapshot(s) still marked running (interrupted or crashed?): {preview}"),
-                t("确认没有进程在跑之后用 labsnap prune 清理（默认只列出，加 --force 才删）",
-                  "once no process is running, clean with `labsnap prune` (dry-run by default; --force deletes)"),
+                t("用 labsnap prune 清理（默认 dry-run，--force 删除；pid 还活着的会被跳过）",
+                  "clean with `labsnap prune` (dry-run by default, --force deletes; snapshots with a live process are skipped)"),
             )
         )
     else:

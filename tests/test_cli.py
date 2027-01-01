@@ -173,6 +173,25 @@ class TestLsShow(CliTestBase):
         self.assertIn("running ", r.stdout)
         self.assertIn("running*", r.stdout)
 
+    def test_show_running_reports_pid_state(self):
+        # v0.12.2：show 对 running 快照显示 pid 与存活状态
+        live = Snapshot(run=RunInfo(id="20260101-000000-aaaaaa", status="running",
+                                    command=["x"], pid=os.getpid()))
+        store.save_snapshot(self.work, ".labsnap", live)
+        r = self.cli("show", "20260101-000000-aaaaaa")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("pid", r.stdout)
+        self.assertIn("运行中", r.stdout)
+
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        dead = Snapshot(run=RunInfo(id="20260101-000000-bbbbbb", status="running",
+                                    command=["x"], pid=p.pid))
+        store.save_snapshot(self.work, ".labsnap", dead)
+        r2 = self.cli("show", "20260101-000000-bbbbbb")
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertIn("已退出", r2.stdout)
+
     def test_ls_on_empty_project(self):
         empty = Path(tempfile.mkdtemp())
         try:

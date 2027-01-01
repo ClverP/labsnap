@@ -13,9 +13,9 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.12.1**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.13.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 38 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 39 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -181,8 +181,18 @@ Records every scalar in `trainer.callback_metrics` (0-dim tensors are `.item()`-
 Both callbacks write `metrics.json` when training ends (`LabsnapCallback(path=...)` to change
 the location); if the write fails they warn on stderr and never crash training. If you use HF
 with TensorBoard logging you don't need the callback at all — `labsnap run` picks the scalars
-up directly. LeRobot is not integrated: it needs a heavy install and a real dataset to verify
-honestly.
+up directly.
+
+**LeRobot**: LeRobot v0.7.x uses its own training loop and `TrainPipelineConfig` exposes no
+callback field — there is nothing honest to hook into. The supported pattern is the generic
+one: call `write_metrics()` from your loop and wrap with `labsnap run`. Verified end to end
+against a real state-only `DiffusionPolicy` on CPU (lerobot 0.7.1, no dataset needed):
+see [examples/lerobot_minimal.py](examples/lerobot_minimal.py).
+
+```
+[labsnap] OK  exit=0  29.2s  run 20270101-135226-1f8d31
+          metrics  loss_last=6.2987, loss_min=1.11133
+```
 
 ---
 
@@ -402,7 +412,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **225 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **227 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -423,8 +433,9 @@ Currently **225 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.11.1 (done)** snapshot listing now orders by snapshot mtime instead of directory name, so `latest` / no-arg `diff` / `ls` are chronological even when two runs start within the same second (the random 6-hex suffix made same-second order luck-based); `export` redaction now also covers Git Bash drive-letter paths (`/e/...`), closing a known gap from design-notes #14
 - **v0.12 (done)** snapshots record the wrapper process pid; `prune` never deletes a snapshot whose process is still alive (even with `--force`), dead-pid snapshots are prunable immediately, `ls` marks dead running snapshots with `*` while live ones stay plain `running`, and `doctor` reports "in progress" vs "orphaned" separately
 - **v0.12.1 (done)** `tb` scalar parser verified against real TensorBoard 2.22 writer output (`scripts/verify_tb_real.py`) — the real files immediately exposed two gaps now fixed: packed `int_val`/`int64_val` (proto3 packs repeated ints into one bytes field) and `tensor_content` (field 4)
-- **v0.13 (candidates, not committed)**
-  - optional: LeRobot or other framework callbacks (not done: needs a heavy install and a real dataset to verify)
+- **v0.13 (done)** `show` reports the pid and whether it is still alive for running snapshots; documented the honest LeRobot path (no callback API in v0.7.x — use `write_metrics()` from your loop) with a verified CPU example (`examples/lerobot_minimal.py`)
+- **v0.14 (candidates, not committed)**
+  - optional: other framework integrations when they expose a public callback API
 
 ## Known limitations
 
@@ -440,7 +451,7 @@ Currently **225 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - `export` covers the structured context only; logs are up to you
 - Integrations are verified on CPU with tiny locally-built models (torch 2.16+cpu, transformers 5.27, lightning 2.6);
   GPU runs and older framework versions were not exercised
-- No LeRobot integration (would need a large install and a real robotics dataset to test honestly)
+- No LeRobot callback integration (v0.7.x exposes no callback API — patching private trainer internals would be fragile; the verified path is `write_metrics()` + `labsnap run`, `examples/lerobot_minimal.py`); full LeRobot training with a real dataset was not exercised
 
 ## License
 

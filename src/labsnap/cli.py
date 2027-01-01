@@ -506,8 +506,15 @@ def cmd_show(args: argparse.Namespace) -> int:
     snap = store.load_snapshot(root, cfg.store_dir, run_id)
 
     print(f"run      {snap.run.id}")
-    print(f"status   {snap.run.status}   exit={snap.run.exit_code}   "
-          f"duration={_fmt_duration(snap.run.duration_s)}")
+    status_line = (f"status   {snap.run.status}   exit={snap.run.exit_code}   "
+                   f"duration={_fmt_duration(snap.run.duration_s)}")
+    if snap.run.status == "running" and snap.run.pid:
+        alive = store.process_alive(snap.run.pid)
+        status_line += t(
+            f"   pid {snap.run.pid}（{'运行中' if alive else '已退出，疑似残留，可 labsnap prune 清理'}）",
+            f"   pid {snap.run.pid} ({'alive' if alive else 'exited; likely orphaned, cleanable via labsnap prune'})",
+        )
+    print(status_line)
     print(f"started  {_fmt_local_time(snap.run.started_at)} (local)")
     print(f"command  {' '.join(snap.run.command)}")
     print(f"cwd      {snap.run.cwd}")

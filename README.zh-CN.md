@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.12.1**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.13.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 38 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 39 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -369,7 +369,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**225 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**227 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -390,8 +390,9 @@ mypy
 - **v0.11.1（已完成）** 快照列表改按快照 mtime 排序，不再按目录名：同一秒内连跑两次时 `latest` / 无参 `diff` / `ls` 也能按真实先后排（原来随机 6 位 hex 让同秒顺序靠运气）；`export` 脱敏补上 Git Bash 盘符路径（`/e/...`），关闭 design-notes 第 14 条遗留的已知缺口
 - **v0.12（已完成）** 快照记录包装进程 pid：`prune` 对进程还活着的快照一律不删（`--force` 也不删），pid 已退出的立即可清理；`ls` 用 `running*` 标记疑似残留、活进程显示普通 `running`；`doctor` 把"进行中"和"中断残留"分开报告
 - **v0.12.1（已完成）** `tb` 标量解析器用真实 TensorBoard 2.22 writer 产物验证（`scripts/verify_tb_real.py`）—— 真实文件立刻暴露并修复了两处缺口：打包的 `int_val`/`int64_val`（proto3 把 repeated 整数打包成一段 bytes）和 `tensor_content`（字段号 4）
-- **v0.13（候选，未承诺）**
-  - 可选：LeRobot 或其他框架回调（未做：需装重依赖 + 真实数据集才能诚实验证）
+- **v0.13（已完成）** `show` 对 running 快照显示 pid 与存活状态；文档化 LeRobot 的诚实集成路径（v0.7.x 无公开回调 API —— 在自己的循环里调 `write_metrics()`），并给出 CPU 真实验证样例（`examples/lerobot_minimal.py`）
+- **v0.14（候选，未承诺）**
+  - 可选：其他框架在暴露公开回调 API 后再做集成
 
 ## 已知限制
 
@@ -407,7 +408,7 @@ mypy
 - `export` 只导结构化上下文，日志需要自己决定是否另发
 - `verify` 只做静态检查，不验证"重跑出来的数值是否与记录一致"（那是 `rerun` 的事）
 - 集成只在 CPU + 本地小模型上验证过（torch 2.16+cpu、transformers 5.27、lightning 2.6）；GPU 和旧版本框架未验证
-- 没有 LeRobot 集成（需要大依赖 + 真实机器人数据集才能诚实测试）
+- 没有 LeRobot 回调集成（v0.7.x 没有暴露回调 API —— patch 私有 trainer 内部太脆弱；已验证的路径是 `write_metrics()` + `labsnap run`，见 `examples/lerobot_minimal.py`）；带真实数据集的完整 LeRobot 训练未实测
 
 ## License
 

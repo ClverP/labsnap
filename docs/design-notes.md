@@ -52,6 +52,7 @@
 | 36 | 2027-01-01 | 脱敏残余缺口：Git Bash 的 `/e/...` 盘符写法（关闭第 14 条遗留）| 真 bug |
 | 37 | 2027-01-01 | prune 不能确认进程是否活着：记 pid + 只查询不杀 | 设计补全 |
 | 38 | 2027-01-01 | 真实 TF2 文件验证：packed int_val 和 tensor_content 字段号 4 都漏了 | 真 bug |
+| 39 | 2027-01-01 | LeRobot 没有公开回调 API：不做集成层，做“write_metrics + 样例” | 范围决策 |
 
 ---
 
@@ -864,13 +865,36 @@ README 已知限制里挂着"TF2 tensor 路径只有合成字节测试，真实�
 
 ---
 
+## 39. LeRobot 没有公开回调 API：不做集成层，做“write_metrics + 样例”
+
+**现象**
+路线图挂着“可选：LeRobot 集成”。装了 lerobot 0.7.1 到独立 venv、读了源码才发现：它的 `TrainPipelineConfig` **没有 callback 字段** —— 训练是自研循环（`lerobot_train.py`），日志走 Trackio，没有 HF Trainer 那种 `trainer.add_callback()` 的公开注入点。
+
+**原因**
+想当然以为“大框架都有回调”。事实是 LeRobot 把日志/检查点做成了自己管的一套，插桩点没暴露。硬做 `LabsnapCallback` 只剩两条路：patch 私有 trainer 内部（版本一升就碎），或者让人改自己的循环。
+
+**决定**
+- **不做回调集成层。** 诚实的选项只有一个：文档化 `write_metrics()` + `labsnap run` 的通用路径（这条本来就有，对任何手写循环都成立）。
+- 写了 `examples/lerobot_minimal.py`：state-only `DiffusionPolicy`（STATE+ENV 特征组合，不需要数据集、不下载预训练权重），CPU 上真实前向/反向 3 步，`write_metrics` 写最终指标，外层 `labsnap run` 包装。已在 lerobot 0.7.1 端到端验证，README 贴真实输出。
+- 探索过程本身有价值（会踩的坑都写进样例注释）：Diffusion 需要 STATE+ENV/图像两种输入、`action_is_pad` 键、`forward` 返回 `(loss, None)` 元组、`lerobot[diffusion]` extra 必装。
+- 版本语义：`labsnap` 本体依旧零依赖，lerobot/diffusers/torch 全在用户自己的训练环境里装。
+
+**代价**
+- “LeRobot 集成”从路线图划掉，写成“路径已验证、回调层明确不做”—— 少一个能吹的功能，多一句诚实的边界。
+- 真实数据集上的完整 LeRobot 训练仍未实测（数据集要下几个 GB 且 huggingface.co 在本机不可达），README 已声明。
+
+**面试怎么讲**
+> “路线图上挂了个 LeRobot 集成，装完读完源码发现人家根本没暴露回调 API。两个选项：patch 私有内部做个好看但脆弱的‘集成’，或者承认这件事的正确姿势是通用路径加一个可复现样例。我选后者，并且用真实 policy 在 CPU 上端到端验证过 —— 简历上写的每一行‘支持’都要对应一次真实运行。”
+
+---
+
 ## 待办：这些坑还留着
 
 - ~~`prune` 不能判断"进程是否还活着"~~ v0.12 已记 pid 并只查询不杀（第 37 条）；残余风险：pid 被系统复用时会误判为活而跳过清理
 - 从别的分支跑的实验，commit 可达性会误报（第 3 条）
 - 宽容读没有类型校验（第 9 条）
 - 只在 Windows + Git Bash 实测过，Ubuntu 只跑过 CI 测试（第 18 条已靠 CI 抓过问题）
-- 集成层已做 HF Trainer / Lightning（v0.10，仅 CPU 小模型验证）；LeRobot 仍未做
+- 集成层已做 HF Trainer / Lightning（v0.10，仅 CPU 小模型验证）；LeRobot 明确不做回调层（v0.7.x 无公开 API，第 39 条），已验证 write_metrics 路径
 - TensorBoard 只读标量，且只认 `runs/` / `logs/` 下 3 层内、mtime >= 启动时刻的文件；W&B 事件文件不支持（第 24 条）
 - TB 标量的 `last_value` 是 float32 原样值（0.9 存成 0.899999976），展示时按 `:g` 格式化，但 JSON 里是原始精度
 - TB 解析已用真实 tensorboard 2.22 产物验证（第 38 条）；W&B 事件文件仍不支持
