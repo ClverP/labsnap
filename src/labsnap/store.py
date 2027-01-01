@@ -130,12 +130,28 @@ def load_snapshot(project_root: Path | str, store_dir: str, run_id: str) -> Snap
 
 
 def list_run_ids(project_root: Path | str, store_dir: str) -> list[str]:
-    """按时间倒序返回所有 run id（目录名本身有序，不用读文件）。"""
+    """按快照文件的 mtime 倒序返回所有 run id。
+
+    为什么不按目录名排序：目录名 = 启动秒 + 6 位随机 hex，同一秒内两次运行的
+    名字顺序是随机的（design-notes #26 在测试里踩过，产品层这里一直留着同样的坑：
+    `latest`、无参 `diff`、`ls` 都可能把同秒的后一次当成前一次）。
+    改按 snapshot.json 的 mtime 排序，代价是每个快照多一次 stat()，可忽略。
+    mtime 相同时退回目录名倒序，保证输出稳定。
+    """
     root = runs_root(project_root, store_dir)
     if not root.is_dir():
         return []
-    ids = [p.name for p in root.iterdir() if (p / SNAPSHOT_NAME).is_file()]
-    return sorted(ids, reverse=True)
+    entries: list[tuple[int, str]] = []
+    for p in root.iterdir():
+        snap_file = p / SNAPSHOT_NAME
+        if snap_file.is_file():
+            try:
+                mtime = snap_file.stat().st_mtime_ns
+            except OSError:
+                mtime = 0
+            entries.append((mtime, p.name))
+    entries.sort(reverse=True)
+    return [name for _mtime, name in entries]
 
 
 def resolve_run_id(project_root: Path | str, store_dir: str, ref: str) -> str:

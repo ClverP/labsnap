@@ -13,7 +13,7 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.11.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.11.1**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
 > Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 34 entries: what changed, why, and what was given up). Worth more than this README.
 
@@ -402,7 +402,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **212 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **214 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -420,6 +420,7 @@ Currently **212 tests, all green** locally and on CI (ubuntu + windows × py3.11
   `labsnap.integrations.lightning.LabsnapCallback`, verified end to end on CPU with torch 2.16 + transformers 5.27 + lightning 2.6
 - **v0.10.1 (done)** a stale `metrics.json` from a previous run is no longer attributed to a run that did not write one
 - **v0.11 (done)** CLI i18n: `--lang zh|en` (before or after the subcommand) and `LABSNAP_LANG` env var; Chinese stays the default. Covers all 13 subcommands' output, `doctor`/`verify` details, errors, HTML reports, and English `labsnap.toml` comments on `init --lang en`
+- **v0.11.1 (done)** snapshot listing now orders by snapshot mtime instead of directory name, so `latest` / no-arg `diff` / `ls` are chronological even when two runs start within the same second (the random 6-hex suffix made same-second order luck-based); `export` redaction now also covers Git Bash drive-letter paths (`/e/...`), closing a known gap from design-notes #14
 - **v0.12 (candidates, not committed)**
   - optional: LeRobot or other framework callbacks (not done: needs a heavy install and a real dataset to verify)
 

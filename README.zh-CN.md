@@ -13,7 +13,7 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.11.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.11.1**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
 > 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 34 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
@@ -369,7 +369,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**212 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**214 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -387,6 +387,7 @@ mypy
   `labsnap.integrations.lightning.LabsnapCallback`，在 CPU 上用 torch 2.16 + transformers 5.27 + lightning 2.6 端到端验证
 - **v0.10.1（已完成）** 上次运行残留的 `metrics.json` 不再被算到没写指标的运行头上
 - **v0.11（已完成）** CLI 双语：支持 `--lang zh|en`（子命令前后均可）和 `LABSNAP_LANG` 环境变量，默认中文不变；覆盖全部 13 个子命令输出、`doctor`/`verify` 明细、错误提示、HTML 报告与 `init --lang en` 的英文配置注释
+- **v0.11.1（已完成）** 快照列表改按快照 mtime 排序，不再按目录名：同一秒内连跑两次时 `latest` / 无参 `diff` / `ls` 也能按真实先后排（原来随机 6 位 hex 让同秒顺序靠运气）；`export` 脱敏补上 Git Bash 盘符路径（`/e/...`），关闭 design-notes 第 14 条遗留的已知缺口
 - **v0.12（候选，未承诺）**
   - 可选：LeRobot 或其他框架回调（未做：需装重依赖 + 真实数据集才能诚实验证）
 

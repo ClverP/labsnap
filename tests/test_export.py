@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -65,6 +66,26 @@ class TestBuildExport(unittest.TestCase):
         self.assertEqual(out.env.env_vars["CUDA_VISIBLE_DEVICES"], "0")
         self.assertIn("$PROJECT", out.env.env_vars["DATA_DIR"])
         self.assertNotIn("labsnap-export-demo", out.env.env_vars["DATA_DIR"])
+
+    def test_gitbash_drive_letter_path_is_redacted(self):
+        # design-notes #14 的残余缺口（v0.11.1 修复）：`E:/x/y` 还能写成 Git Bash 的 `/e/x/y`
+        from labsnap.collect import redact_path
+
+        forward = str(ROOT).replace("\\", "/")
+        drive = forward[0]
+        rest = forward.split("/", 1)[1]  # "C:/a/b" -> "a/b"
+        gitbash_lower = f"/{drive.lower()}/{rest}"
+        gitbash_upper = f"/{drive.upper()}/{rest}"
+        self.assertEqual(redact_path(gitbash_lower, ROOT), "$PROJECT")
+        self.assertEqual(redact_path(gitbash_upper, ROOT), "$PROJECT")
+        # 家目录同样盖住（redact_path 对 home 也走 _path_variants）
+        home = os.environ.get("USERPROFILE") or os.environ.get("HOME")
+        if home:
+            home_forward = home.replace("\\", "/")
+            home_rest = home_forward.split("/", 1)[1]
+            self.assertEqual(
+                redact_path(f"/{home_forward[0].lower()}/{home_rest}", ROOT), "~"
+            )
 
     def test_preserves_metrics_git_hardware(self):
         out = build_export(_snap(), ROOT)

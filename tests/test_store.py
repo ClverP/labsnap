@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -137,6 +138,22 @@ class TestResolve(unittest.TestCase):
     def test_list_sorted_desc(self):
         ids = store.list_run_ids(self.root, self.store_dir)
         self.assertEqual(ids[0], "20260102-000000-bbbb")
+
+    def test_list_orders_by_mtime_not_name(self):
+        # design-notes #26/#35：同秒 run id 的目录名顺序是随机的。
+        # 用 utime 强制让"字典序小"的快照变成最新，证明排序跟 mtime 走、不跟名字走。
+        early = self.root / self.store_dir / "20260102-000000-bbbb" / "snapshot.json"
+        late = self.root / self.store_dir / "20260101-000000-aaaa" / "snapshot.json"
+        os.utime(early, (1_000_000_000, 1_000_000_000))
+        os.utime(late, (2_000_000_000, 2_000_000_000))
+        self.assertEqual(
+            store.list_run_ids(self.root, self.store_dir),
+            ["20260101-000000-aaaa", "20260102-000000-bbbb"],
+        )
+        self.assertEqual(
+            store.resolve_run_id(self.root, self.store_dir, "latest"),
+            "20260101-000000-aaaa",
+        )
 
 
 if __name__ == "__main__":

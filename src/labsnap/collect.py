@@ -14,6 +14,7 @@ import importlib.metadata as md
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import tomllib
@@ -67,12 +68,20 @@ def _path_variants(path: str) -> set[str]:
     """同一个目录在 Windows 上可能有反斜杠、正斜杠（Git Bash / WSL 风格）两种写法。
 
     只按 str(Path) 的一种写法替换会漏掉另一种 —— 漏掉就等于没脱敏。
+    另外补 Git Bash 的盘符写法：`E:\\a\\b` -> `/e/a/b`（小写盘符 + 正斜杠），
+    这是 v0.11.1 之前一直没盖住的残余缺口（design-notes #14 / #36）。
     """
     if not path:
         return set()
     forward = path.replace("\\", "/")
     back = forward.replace("/", "\\")
-    return {p for p in (path, forward, back) if p}
+    variants = {p for p in (path, forward, back) if p}
+    m = re.match(r"^([A-Za-z]):/(.*)$", forward)
+    if m:
+        drive, rest = m.group(1), m.group(2)
+        variants.add(f"/{drive.lower()}/{rest}")
+        variants.add(f"/{drive.upper()}/{rest}")
+    return variants
 
 
 def redact_path(text: str, root: Path) -> str:
