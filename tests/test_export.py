@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -72,20 +73,19 @@ class TestBuildExport(unittest.TestCase):
         from labsnap.collect import redact_path
 
         forward = str(ROOT).replace("\\", "/")
-        drive = forward[0]
-        rest = forward.split("/", 1)[1]  # "C:/a/b" -> "a/b"
-        gitbash_lower = f"/{drive.lower()}/{rest}"
-        gitbash_upper = f"/{drive.upper()}/{rest}"
-        self.assertEqual(redact_path(gitbash_lower, ROOT), "$PROJECT")
-        self.assertEqual(redact_path(gitbash_upper, ROOT), "$PROJECT")
-        # 家目录同样盖住（redact_path 对 home 也走 _path_variants）
-        home = os.environ.get("USERPROFILE") or os.environ.get("HOME")
-        if home:
-            home_forward = home.replace("\\", "/")
-            home_rest = home_forward.split("/", 1)[1]
-            self.assertEqual(
-                redact_path(f"/{home_forward[0].lower()}/{home_rest}", ROOT), "~"
-            )
+        if re.match(r"^[A-Za-z]:", forward):  # 只有 Windows 盘符路径才有 /e/... 改写
+            drive, rest = forward[0], forward.split("/", 1)[1]
+            self.assertEqual(redact_path(f"/{drive.lower()}/{rest}", ROOT), "$PROJECT")
+            self.assertEqual(redact_path(f"/{drive.upper()}/{rest}", ROOT), "$PROJECT")
+            # 家目录同样盖住（redact_path 对 home 也走 _path_variants）
+            home = os.environ.get("USERPROFILE")
+            if home:
+                hf = home.replace("\\", "/")
+                hdrive, hrest = hf[0], hf.split("/", 1)[1]
+                self.assertEqual(redact_path(f"/{hdrive.lower()}/{hrest}", ROOT), "~")
+        else:
+            # POSIX 路径没有盘符，正斜杠原形本就该被盖住
+            self.assertEqual(redact_path(forward, ROOT), "$PROJECT")
 
     def test_preserves_metrics_git_hardware(self):
         out = build_export(_snap(), ROOT)
