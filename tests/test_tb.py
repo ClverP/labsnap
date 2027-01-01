@@ -96,6 +96,37 @@ def _value_tensor(tag: str, value: float, dtype: int = 1) -> bytes:
     return _f_str(1, tag) + _f_len(8, tensor)
 
 
+def _varint(value: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = value & 0x7F
+        value >>= 7
+        if value:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _value_tensor_packed_int(tag: str, value: int, dtype: int = 3) -> bytes:
+    # proto3 默认把 repeated int32/int64 打包成一段 bytes（field 7/8, wire 2）；
+    # 真实 TF2 文件就是这个形态 —— 只认 unpacked varint 会漏（scripts/verify_tb_real.py 抓出）
+    payload = _f_varint(1, dtype) + _f_len(7, _varint(int(value)))
+    return _f_str(1, tag) + _f_len(8, payload)
+
+
+def _value_tensor_int64(tag: str, value: int) -> bytes:
+    payload = _f_varint(1, 9) + _f_len(8, _varint(int(value)))  # int64_val = field 8, DT_INT64=9
+    return _f_str(1, tag) + _f_len(8, payload)
+
+
+def _value_tensor_content(tag: str, value: float) -> bytes:
+    # tensor_content 在 TensorProto 里是 field 4（真实 tensorboard 2.22 产物实测确认），
+    # 标量场景是按 dtype 打包的原始字节
+    payload = _f_varint(1, 1) + _f_len(4, struct.pack("<f", value))
+    return _f_str(1, tag) + _f_len(8, payload)
+
+
 def _value_histogram_only(tag: str) -> bytes:
     # tag + histo(field 5) 非标量：应被跳过
     return _f_str(1, tag) + _f_len(5, b"\x08\x01")
@@ -158,6 +189,25 @@ class TestEventParse(unittest.TestCase):
         self.assertAlmostEqual(got["acc"], 0.25)
         self.assertAlmostEqual(got["double_metric"], 0.75)
         self.assertEqual(got["count"], 5.0)
+
+    def test_tensor_packed_int_and_int64(self):
+        rec = _event(
+            1.0, 8,
+            _summary(
+                _value_tensor_packed_int("packed_int", 7),
+                _value_tensor_int64("big_int64", 123),
+            ),
+        )
+        _, _, points = parse_event_record(rec)
+        got = {p.tag: p.value for p in points}
+        self.assertEqual(got["packed_int"], 7.0)
+        self.assertEqual(got["big_int64"], 123.0)
+
+    def test_tensor_content_scalar(self):
+        rec = _event(1.0, 9, _summary(_value_tensor_content("content_only", 3.75)))
+        _, _, points = parse_event_record(rec)
+        self.assertEqual(len(points), 1)
+        self.assertAlmostEqual(points[0].value, 3.75)
 
     def test_non_scalar_values_skipped(self):
         rec = _event(1.0, 1, _summary(_value_histogram_only("hist"), _value_simple("loss", 1.0)))

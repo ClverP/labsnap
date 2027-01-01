@@ -51,6 +51,7 @@
 | 35 | 2027-01-01 | 测试绕过去的同秒排序，产品层 `list_run_ids` 一直留着 | 真 bug |
 | 36 | 2027-01-01 | 脱敏残余缺口：Git Bash 的 `/e/...` 盘符写法（关闭第 14 条遗留）| 真 bug |
 | 37 | 2027-01-01 | prune 不能确认进程是否活着：记 pid + 只查询不杀 | 设计补全 |
+| 38 | 2027-01-01 | 真实 TF2 文件验证：packed int_val 和 tensor_content 字段号 4 都漏了 | 真 bug |
 
 ---
 
@@ -839,6 +840,30 @@ v0.1 起快照就没记 pid。当时的理由是"判断进程存活是平台相�
 
 ---
 
+## 38. 真实 TF2 文件验证：packed int_val 和 tensor_content 字段号 4 都漏了
+
+**现象**
+README 已知限制里挂着"TF2 tensor 路径只有合成字节测试，真实文件未验证"。用 tensorboard 2.22 自己的 `EventFileWriter` + `make_tensor_proto`（TF2 `tf.summary.scalar` 的真实同款写法）生成真实 event 文件、再用 labsnap 解析器读回 —— 第一轮就抓出两个合成测试盖不住的问题：
+1. `int_val=[7]` 完全解析不到：proto3 把 repeated 数值字段**打包**成一段 bytes（field 7, wire 2），解析器只认 unpacked varint（wire 0）。
+2. `tensor_content` 字段号写错了：合成测试从来没测过这条路径，代码里按"9"写，真实 tensorboard 2.22 的 TensorProto 里它是 **field 4**（序列化字节 `0801220400007040` 直接可见）。修字段号之前连"漏"都测不出来。
+
+**原因**
+手工拼字节是"按我对格式的想象构造数据"，自洽但不真实 —— 我想象 int_val 不打包、tensor_content 是 field 9，合成测试就忠实地验证了这个错误想象。第 21 条说过"自己拼的字节只证明自洽"，这次的教训更进一步：**连字段号这种"事实"都要从真实产物里读出来，不能靠记忆写**。
+
+**决定**
+- 修解析器：`_packed_varints` 支持 packed int_val（field 7）/ int64_val（field 8）；`tensor_content` 按 field 4 处理，按 dtype 解包 float32/double。
+- `scripts/verify_tb_real.py` 进仓库：不依赖 CI、需要临时装 tensorboard，一条命令复现"真实 writer → 真实文件 → labsnap 解析 → 逐值比对"的全链路。
+- 两条新路径补进合成单测（CI 无 tensorboard 也能回归）：packed int/int64、tensor_content-only。
+
+**代价**
+- 解析器多了一条打包整数分支和一个 tensor_content 分支（各约 5 行）；`verify_tb_real.py` 依赖 tensorboard 包（约 100MB），只能本地跑，CI 不装。
+- 诚实成本：今后 README 的"已验证"必须写清楚验证手段是什么（真实产物 / 合成字节 / 端到端），这次就是先把大话说满又被真实文件打脸的。
+
+**面试怎么讲**
+> "手工拼字节做单测两年，第一次拿真实 writer 产物一跑就抓出两个 bug：一个是 proto3 打包规则理解错了，一个是字段号记错了。'自洽的测试'验证的是我的想象，不是世界。修完把验证脚本也提交进仓库，让下一个改这段代码的人能一条命令重新面对现实。"
+
+---
+
 ## 待办：这些坑还留着
 
 - ~~`prune` 不能判断"进程是否还活着"~~ v0.12 已记 pid 并只查询不杀（第 37 条）；残余风险：pid 被系统复用时会误判为活而跳过清理
@@ -848,3 +873,4 @@ v0.1 起快照就没记 pid。当时的理由是"判断进程存活是平台相�
 - 集成层已做 HF Trainer / Lightning（v0.10，仅 CPU 小模型验证）；LeRobot 仍未做
 - TensorBoard 只读标量，且只认 `runs/` / `logs/` 下 3 层内、mtime >= 启动时刻的文件；W&B 事件文件不支持（第 24 条）
 - TB 标量的 `last_value` 是 float32 原样值（0.9 存成 0.899999976），展示时按 `:g` 格式化，但 JSON 里是原始精度
+- TB 解析已用真实 tensorboard 2.22 产物验证（第 38 条）；W&B 事件文件仍不支持

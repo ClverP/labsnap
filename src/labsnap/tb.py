@@ -7,7 +7,8 @@
   2. CRC32C（Castagnoli 多项式 0x82F63B78），校验收到的字节没有损坏
   3. 数据是 protobuf 的 Event 消息，标量在 Event.summary.value[i] 里
      要么是 simple_value（float32，PyTorch SummaryWriter 走这条），
-     要么是 tensor（TF2 的 tf.summary.scalar 走这条，float_val 在 TensorProto 里）
+     要么是 tensor（TF2 的 tf.summary.scalar 走这条：TensorProto 的 float_val / double_val /
+     int_val(packed varint) / tensor_content —— 真实产物形态见 scripts/verify_tb_real.py）
 
 只支持标量（simple_value / tensor 中的 float、double、int）。
 直方图、图像、音频、计算图等一律跳过 —— 我们只用它来"看数"。
@@ -140,12 +141,30 @@ def _packed_doubles(wire: int, value: Any) -> list[float]:
     return list(struct.unpack(f"<{count}d", raw[: count * 8])) if count else []
 
 
+def _packed_varints(raw: bytes) -> list[int]:
+    """packed repeated int32/int64：一段 bytes 里连续的 varint（proto3 默认打包）。"""
+    out: list[int] = []
+    pos = 0
+    while pos < len(raw):
+        value, pos = _read_varint(raw, pos)
+        out.append(value)
+    return out
+
+
 def _scalar_from_tensor(buf: bytes) -> float | None:
-    """从 TensorProto 里取第一个标量（TF2 的 tf.summary.scalar 写的是这个）。"""
+    """从 TensorProto 里取第一个标量（TF2 的 tf.summary.scalar 写的是这个）。
+
+    字段号（TensorProto）：1 dtype, 4 tensor_content, 5 float_val, 6 double_val,
+    7 int_val, 8 int64_val。
+    注意 proto3 会把 repeated 数值字段打包成一段 bytes（wire 2）——
+    真实 TF 文件里 int_val 就是 packed varint，只认 wire 0 会漏（真实验证抓出过）。
+    tensor_content 的字段号是 4 不是 9 —— 真实 tensorboard 2.22 产物实测确认。
+    """
     dtype: int | None = None
     floats: list[float] = []
     doubles: list[float] = []
     ints: list[int] = []
+    tensor_content: bytes = b""
     for field, wire, value in _iter_fields(buf):
         if field == 1 and wire == 0:
             dtype = value
@@ -159,12 +178,26 @@ def _scalar_from_tensor(buf: bytes) -> float | None:
                 doubles.append(struct.unpack("<d", value)[0])
             else:
                 doubles.extend(_packed_doubles(wire, value))
-        elif field == 7 and wire == 0:  # int_val
-            ints.append(value)
+        elif field == 7:  # int_val
+            if wire == 0:
+                ints.append(value)
+            else:
+                ints.extend(_packed_varints(value))
+        elif field == 8:  # int64_val
+            if wire == 0:
+                ints.append(value)
+            else:
+                ints.extend(_packed_varints(value))
+        elif field == 4:  # tensor_content（标量场景是按 dtype 打包的原始字节）
+            tensor_content = value
     if dtype == 1 and floats:  # DT_FLOAT
         return floats[0]
+    if dtype == 1 and tensor_content:
+        return _packed_floats(2, tensor_content)[0]
     if dtype == 2 and doubles:  # DT_DOUBLE
         return doubles[0]
+    if dtype == 2 and tensor_content:
+        return _packed_doubles(2, tensor_content)[0]
     if dtype in (3, 9) and ints:  # DT_INT32 / DT_INT64
         return float(ints[0])
     return None

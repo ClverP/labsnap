@@ -13,9 +13,9 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.12.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.12.1**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 37 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 38 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -402,7 +402,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **223 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **225 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -422,6 +422,7 @@ Currently **223 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.11 (done)** CLI i18n: `--lang zh|en` (before or after the subcommand) and `LABSNAP_LANG` env var; Chinese stays the default. Covers all 13 subcommands' output, `doctor`/`verify` details, errors, HTML reports, and English `labsnap.toml` comments on `init --lang en`
 - **v0.11.1 (done)** snapshot listing now orders by snapshot mtime instead of directory name, so `latest` / no-arg `diff` / `ls` are chronological even when two runs start within the same second (the random 6-hex suffix made same-second order luck-based); `export` redaction now also covers Git Bash drive-letter paths (`/e/...`), closing a known gap from design-notes #14
 - **v0.12 (done)** snapshots record the wrapper process pid; `prune` never deletes a snapshot whose process is still alive (even with `--force`), dead-pid snapshots are prunable immediately, `ls` marks dead running snapshots with `*` while live ones stay plain `running`, and `doctor` reports "in progress" vs "orphaned" separately
+- **v0.12.1 (done)** `tb` scalar parser verified against real TensorBoard 2.22 writer output (`scripts/verify_tb_real.py`) — the real files immediately exposed two gaps now fixed: packed `int_val`/`int64_val` (proto3 packs repeated ints into one bytes field) and `tensor_content` (field 4)
 - **v0.13 (candidates, not committed)**
   - optional: LeRobot or other framework callbacks (not done: needs a heavy install and a real dataset to verify)
 
@@ -429,7 +430,7 @@ Currently **223 tests, all green** locally and on CI (ubuntu + windows × py3.11
 
 - Metrics come from `metrics.json` or TensorBoard `events.out.tfevents*`; W&B event files are not supported
 - TensorBoard auto-capture reads only files whose mtime is >= the run's start time (no grace window), so a file written before `labsnap run` started is ignored by design; files deeper than 3 levels under `tb_dirs`, beyond 20 files, or larger than 256 MB are skipped and listed in `tb.skipped`
-- `tb` is tested against `tensorboardX`-written files (simple_value path) and synthetic bytes for the `tensor` (TF2) path — a real TF2 `tf.summary.scalar` file has not been tested
+- `tb` is verified against real TensorBoard 2.22 writer output (all five scalar encodings incl. the TF2 tensor path — run `python scripts/verify_tb_real.py` yourself) plus 21 synthetic-bytes unit tests; W&B event files are still unsupported
 - Tested on Windows 11 + Git Bash only; Linux not exercised locally (CI runs the test suite on ubuntu)
 - A Ctrl+C leaves a `status=running` snapshot; since v0.12 the pid is recorded and `prune` / `doctor` / `ls` check whether that process is still alive (pid reuse by the OS can rarely misjudge a dead run as alive — the safe direction: such snapshots are skipped, not deleted)
 - `verify` rejects non-git snapshots or snapshots without a commit — that is genuinely untraceable, not a false alarm
