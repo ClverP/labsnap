@@ -125,6 +125,37 @@ class TestProcessAlive(unittest.TestCase):
         self.assertFalse(store.process_alive(2_000_000_000))
 
 
+class TestRecordedProcessAlive(unittest.TestCase):
+    def test_current_process_with_fresh_started_at_is_alive(self):
+        now = store.iso(store.utc_now())
+        self.assertTrue(store.recorded_process_alive(os.getpid(), now))
+
+    def test_recycled_signature_is_dead(self):
+        # 快照声称实验在"进程创建之前"就启动了 —— 这是 pid 被回收复用的签名，判死
+        import datetime as dt
+
+        start = store.process_start_time(os.getpid())
+        assert start is not None  # Windows / Linux 都能拿到；macOS 走回退分支
+        stale_iso = store.iso(dt.datetime.fromtimestamp(start - 100, tz=dt.timezone.utc))
+        self.assertFalse(store.recorded_process_alive(os.getpid(), stale_iso))
+
+    def test_missing_started_at_falls_back_to_liveness(self):
+        self.assertTrue(store.recorded_process_alive(os.getpid(), None))
+        self.assertTrue(store.recorded_process_alive(os.getpid(), ""))
+
+    def test_exited_pid_is_dead(self):
+        import subprocess
+        import sys
+
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        self.assertFalse(store.recorded_process_alive(p.pid, store.iso(store.utc_now())))
+
+    def test_none_and_negative_are_dead(self):
+        self.assertFalse(store.recorded_process_alive(None, store.iso(store.utc_now())))
+        self.assertFalse(store.recorded_process_alive(-1, store.iso(store.utc_now())))
+
+
 class TestResolve(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())

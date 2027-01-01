@@ -13,9 +13,9 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.13.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.14.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
-> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 39 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
+> 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 40 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -369,7 +369,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**227 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**232 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 
@@ -391,6 +391,7 @@ mypy
 - **v0.12（已完成）** 快照记录包装进程 pid：`prune` 对进程还活着的快照一律不删（`--force` 也不删），pid 已退出的立即可清理；`ls` 用 `running*` 标记疑似残留、活进程显示普通 `running`；`doctor` 把"进行中"和"中断残留"分开报告
 - **v0.12.1（已完成）** `tb` 标量解析器用真实 TensorBoard 2.22 writer 产物验证（`scripts/verify_tb_real.py`）—— 真实文件立刻暴露并修复了两处缺口：打包的 `int_val`/`int64_val`（proto3 把 repeated 整数打包成一段 bytes）和 `tensor_content`（字段号 4）
 - **v0.13（已完成）** `show` 对 running 快照显示 pid 与存活状态；文档化 LeRobot 的诚实集成路径（v0.7.x 无公开回调 API —— 在自己的循环里调 `write_metrics()`），并给出 CPU 真实验证样例（`examples/lerobot_minimal.py`）
+- **v0.14（已完成）** 修复 pid 复用误判：存活检查现在会对比进程创建时刻与快照 `started_at`（Windows `GetProcessTimes`、Linux `/proc`，macOS 退回纯存活判断），被复用的 pid 不再让孤儿快照永远清不掉；`show` / `prune` 能区分"已退出"和"pid 被复用"两种残留
 - **v0.14（候选，未承诺）**
   - 可选：其他框架在暴露公开回调 API 后再做集成
 
@@ -400,7 +401,7 @@ mypy
 - TensorBoard 自动采集只认 mtime >= 启动时刻的文件（不给容差），启动前就写好的文件按设计不读；`tb_dirs` 下超过 3 层目录、超过 20 个文件、单文件超过 256 MB 的会跳过并列在 `tb.skipped`
 - `tb` 用真实 TensorBoard 2.22 writer 产物验证过全部 5 种标量编码（含 TF2 tensor 路径，可自行运行 `python scripts/verify_tb_real.py` 复现），另有 21 个合成字节单测；W&B 事件文件仍不支持
 - 只在 Windows 11 和 Git Bash 下实测过；Linux 未实测（但 CI 在 ubuntu 上跑通了测试）
-- 中断（Ctrl+C）时会留下 `status=running` 的快照；v0.12 起快照记录 pid，`prune` / `doctor` / `ls` 会检查该进程是否还活着（pid 可能被系统回收复用，极端情况下死实验会被当成活着 —— 方向安全：跳过不删）
+- 中断（Ctrl+C）时会留下 `status=running` 的快照；v0.12 起快照记录 pid，v0.14 起还会对比进程创建时刻与 `started_at` 来识别 pid 复用（Windows/Linux；macOS 退回纯存活判断）
 - 不是 git 仓库时（或没有 commit 时），`verify` 会判不可重放 —— 这是真的不可追溯，不是误报
 - 快照记录的 commit 如果因为重写历史而失效，`show` / `verify` 会告警，但无法自动修复锚点
 - `rerun` 的比对是逐指标数值比对（默认要求完全一致，可给 `--tol`），不做统计检验；且 `rerun` 会生成一条新快照，不会覆盖原记录

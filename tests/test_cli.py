@@ -192,6 +192,15 @@ class TestLsShow(CliTestBase):
         self.assertEqual(r2.returncode, 0, r2.stderr)
         self.assertIn("已退出", r2.stdout)
 
+        # 复用态：pid 活着但快照早于进程创建 → "已被其他进程复用"
+        recycled = Snapshot(run=RunInfo(id="20260101-000000-cccccc", status="running",
+                                        command=["x"], pid=os.getpid(),
+                                        started_at="2026-01-01T00:00:00Z"))
+        store.save_snapshot(self.work, ".labsnap", recycled)
+        r3 = self.cli("show", "20260101-000000-cccccc")
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        self.assertIn("已被其他进程复用", r3.stdout)
+
     def test_ls_on_empty_project(self):
         empty = Path(tempfile.mkdtemp())
         try:
@@ -519,12 +528,26 @@ class TestPrune(CliTestBase):
     def test_alive_pid_is_never_deleted_even_with_force(self):
         # v0.12：pid 还活着 → prune 一律不删（--force 也不删）。
         # 用测试进程自己的 pid：CLI 是测试进程的子进程，父进程必然活着。
+        # started_at 必须晚于进程创建时刻，否则会被判成"pid 被复用"（见下一个用例）。
         self._make_snapshot("20260101-000000-aaaaaa", status="running",
-                            started_at="2026-01-01T00:00:00Z", pid=os.getpid())
+                            started_at=store.iso(store.utc_now()), pid=os.getpid())
         r = self.cli("prune", "--force")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("仍在运行", r.stdout)
         self.assertTrue(self._exists("20260101-000000-aaaaaa"))
+
+    def test_recycled_pid_is_prunable(self):
+        # v0.14：快照早于 pid 持有进程的创建时刻 → pid 已被回收复用，判死可清理。
+        # 用测试进程自己的 pid 当"复用者"（它肯定晚于 2026-01-01 存在）。
+        self._make_snapshot("20260101-000000-aaaaaa", status="running",
+                            started_at="2026-01-01T00:00:00Z", pid=os.getpid())
+        dry = self.cli("prune")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertIn("pid 已被其他进程复用", dry.stdout)
+        self.assertTrue(self._exists("20260101-000000-aaaaaa"))
+        r = self.cli("prune", "--force")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self._exists("20260101-000000-aaaaaa"))
 
     def test_dead_pid_is_prunable_regardless_of_age(self):
         # pid 已退出 → 立即视为残留，不受 --older-than 默认 60 分钟限制

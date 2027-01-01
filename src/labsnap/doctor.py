@@ -192,7 +192,8 @@ def run_checks(root: Path, cfg: Config) -> list[Finding]:
 
     running = [(run_id, snap) for run_id, snap in recent if snap.run.status == "running"]
     # pid 还活着的是"正在进行"，不是残留 —— doctor 要把这两种情况分开说
-    alive_ids = {rid for rid, snap in running if snap.run.pid and store.process_alive(snap.run.pid)}
+    alive_ids = {rid for rid, snap in running
+                 if snap.run.pid and store.recorded_process_alive(snap.run.pid, snap.run.started_at)}
     if alive_ids:
         alive_runs = [(rid, snap.run.pid) for rid, snap in running if rid in alive_ids]
         preview = t("、", ", ").join(f"{rid} (pid {pid})" for rid, pid in alive_runs[:3])

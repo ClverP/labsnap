@@ -177,24 +177,26 @@ def resolve_run_id(project_root: Path | str, store_dir: str, ref: str) -> str:
     )
 
 
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+
 def process_alive(pid: int | None) -> bool:
     """判断进程是否还活着（纯标准库）。
 
     Windows 不能用 os.kill(pid, 0)：Windows 的 os.kill 对其他信号走 TerminateProcess，
     sig=0 会真的把进程杀掉。必须走 OpenProcess 只查询、不杀。
     POSIX 的 os.kill(pid, 0) 是标准的存在性探测（不产生任何信号）。
-    已知局限：pid 可能被系统回收复用，极端情况下死进程会被误判为活 —— 方向安全
-    （宁可跳过不删，不误删运行中的实验）。
+    注意：这只回答"这个 pid 上有没有进程"，不回答"还是不是当初那个实验" ——
+    pid 会被系统回收复用，要判断后者请用 recorded_process_alive。
     """
     if not pid or pid <= 0:
         return False
     if sys.platform == "win32":
         import ctypes
 
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         STILL_ACTIVE = 259
         kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
         if not handle:
             return False
         try:
@@ -211,3 +213,87 @@ def process_alive(pid: int | None) -> bool:
         return False
     except PermissionError:
         return True
+
+
+def process_start_time(pid: int | None) -> float | None:
+    """进程创建时刻（epoch 秒）。拿不到返回 None（macOS 没有 /proc，直接 None）。
+
+    为什么需要它：pid 会被系统回收复用。死实验的 pid 被新进程占用时，
+    只看"pid 是否存在"会把死实验永远误判成活着（方向安全但快照清不掉）。
+    对比进程创建时刻与快照 started_at 就能识别"这个 pid 已经是别人了"。
+    """
+    if not pid or pid <= 0:
+        return None
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            return None
+        try:
+            creation = wintypes.FILETIME()
+            exit_ft = wintypes.FILETIME()
+            kernel_ft = wintypes.FILETIME()
+            user_ft = wintypes.FILETIME()
+            if not kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(exit_ft),
+                ctypes.byref(kernel_ft),
+                ctypes.byref(user_ft),
+            ):
+                return None
+            stamp = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+            return stamp / 10_000_000 - 11_644_473_600  # FILETIME：1601-01-01 UTC 起 100ns
+        finally:
+            kernel32.CloseHandle(handle)
+    if sys.platform == "linux":
+        try:
+            stat_text = Path(f"/proc/{int(pid)}/stat").read_text(encoding="utf-8", errors="replace")
+            # comm 字段可能含空格且被括号包裹，取最后一个 ')' 之后的部分；
+            # starttime 是第 22 个字段，括号后从第 3 个字段起，所以下标 19
+            fields = stat_text.rsplit(")", 1)[1].split()
+            starttime_ticks = int(fields[19])
+            with open("/proc/stat", encoding="ascii") as f:
+                btime = next(float(line.split()[1]) for line in f if line.startswith("btime"))
+            clk = os.sysconf("SC_CLK_TCK") or 100
+            return btime + starttime_ticks / clk
+        except (OSError, ValueError, IndexError, StopIteration):
+            return None
+    return None
+
+
+def _parse_iso_epoch(value: str | None) -> float | None:
+    if not value:
+        return None
+    try:
+        dt = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+# 进程创建时刻允许晚于 started_at 的秒数（时钟取整误差；正常情况 T0 < started_at）
+_PROCESS_START_TOLERANCE_S = 2.0
+
+
+def recorded_process_alive(pid: int | None, started_at: str | None) -> bool:
+    """快照记录的实验进程是否还是"原来那个"。
+
+    两层判断：
+    1. pid 上有没有进程（process_alive）；
+    2. 进程创建时刻是否早于快照 started_at（+ 容差）。晚于 = pid 已被回收复用，
+       现在这个进程不是当初的实验 —— 判死（可以安全清理）。
+    拿不到创建时刻（macOS）或旧快照没有 started_at 时退回第 1 层，方向安全。
+    """
+    if not pid or pid <= 0:
+        return False
+    if not process_alive(pid):
+        return False
+    start = process_start_time(pid)
+    snap_start = _parse_iso_epoch(started_at)
+    if start is None or snap_start is None:
+        return True
+    return start <= snap_start + _PROCESS_START_TOLERANCE_S

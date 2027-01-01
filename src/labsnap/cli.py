@@ -380,15 +380,24 @@ def cmd_prune(args: argparse.Namespace) -> int:
         if snap.run.status != "running":
             continue
         pid = snap.run.pid
-        if pid and store.process_alive(pid):
+        if pid:
+            if not store.process_alive(pid):
+                started = _parse_started(snap.run.started_at)
+                age_min = (now - started).total_seconds() / 60 if started else float("inf")
+                # 有 pid 且进程已退出：不管等多久都是残留，立即可清理
+                orphans.append((run_id, age_min, t("进程已退出", "process has exited")))
+                continue
+            if not store.recorded_process_alive(pid, snap.run.started_at):
+                started = _parse_started(snap.run.started_at)
+                age_min = (now - started).total_seconds() / 60 if started else float("inf")
+                orphans.append((run_id, age_min,
+                                t("pid 已被其他进程复用", "pid has been reused by another process")))
+                continue
             alive.append((run_id, pid))
             continue
         started = _parse_started(snap.run.started_at)
         age_min = (now - started).total_seconds() / 60 if started else float("inf")
-        if pid:
-            # 有 pid 且进程已退出：不管等多久都是残留，立即可清理
-            orphans.append((run_id, age_min, t("进程已退出", "process has exited")))
-        elif age_min >= args.older_than:
+        if age_min >= args.older_than:
             orphans.append((run_id, age_min, t(
                 f"没有 pid 记录（旧版本快照），开始已超过 {args.older_than:g} 分钟",
                 f"no pid recorded (pre-v0.12 snapshot); started over {args.older_than:g} min ago",
@@ -459,8 +468,8 @@ def cmd_ls(args: argparse.Namespace) -> int:
             continue
         status = snap.run.status
         if status == "running":
-            # 有 pid 且进程还活着 → 真在跑；pid 已死或没记录 pid → 大概率残留（*）
-            if snap.run.pid and store.process_alive(snap.run.pid):
+            # pid 还是"原来那个进程" → 真在跑；pid 死了/被复用/没记录 → 大概率残留（*）
+            if snap.run.pid and store.recorded_process_alive(snap.run.pid, snap.run.started_at):
                 status = "running"
             else:
                 status = "running*"  # * 表示可能已崩溃，进程没正常收尾
@@ -509,11 +518,19 @@ def cmd_show(args: argparse.Namespace) -> int:
     status_line = (f"status   {snap.run.status}   exit={snap.run.exit_code}   "
                    f"duration={_fmt_duration(snap.run.duration_s)}")
     if snap.run.status == "running" and snap.run.pid:
-        alive = store.process_alive(snap.run.pid)
-        status_line += t(
-            f"   pid {snap.run.pid}（{'运行中' if alive else '已退出，疑似残留，可 labsnap prune 清理'}）",
-            f"   pid {snap.run.pid} ({'alive' if alive else 'exited; likely orphaned, cleanable via labsnap prune'})",
-        )
+        pid = snap.run.pid
+        if store.process_alive(pid) and not store.recorded_process_alive(pid, snap.run.started_at):
+            status_line += t(
+                f"   pid {pid}（已被其他进程复用，疑似残留，可 labsnap prune 清理）",
+                f"   pid {pid} (reused by another process; likely orphaned, cleanable via labsnap prune)",
+            )
+        elif store.recorded_process_alive(pid, snap.run.started_at):
+            status_line += t(f"   pid {pid}（运行中）", f"   pid {pid} (alive)")
+        else:
+            status_line += t(
+                f"   pid {pid}（已退出，疑似残留，可 labsnap prune 清理）",
+                f"   pid {pid} (exited; likely orphaned, cleanable via labsnap prune)",
+            )
     print(status_line)
     print(f"started  {_fmt_local_time(snap.run.started_at)} (local)")
     print(f"command  {' '.join(snap.run.command)}")

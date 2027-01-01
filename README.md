@@ -13,9 +13,9 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.13.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.14.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 39 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 40 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
@@ -412,7 +412,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **227 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **232 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -434,6 +434,7 @@ Currently **227 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.12 (done)** snapshots record the wrapper process pid; `prune` never deletes a snapshot whose process is still alive (even with `--force`), dead-pid snapshots are prunable immediately, `ls` marks dead running snapshots with `*` while live ones stay plain `running`, and `doctor` reports "in progress" vs "orphaned" separately
 - **v0.12.1 (done)** `tb` scalar parser verified against real TensorBoard 2.22 writer output (`scripts/verify_tb_real.py`) — the real files immediately exposed two gaps now fixed: packed `int_val`/`int64_val` (proto3 packs repeated ints into one bytes field) and `tensor_content` (field 4)
 - **v0.13 (done)** `show` reports the pid and whether it is still alive for running snapshots; documented the honest LeRobot path (no callback API in v0.7.x — use `write_metrics()` from your loop) with a verified CPU example (`examples/lerobot_minimal.py`)
+- **v0.14 (done)** pid-recycle false-alive fixed: liveness checks now compare the process creation time against the snapshot's `started_at` (Windows `GetProcessTimes`, Linux `/proc`, macOS falls back to liveness-only), so a recycled pid no longer keeps an orphaned snapshot un-prunable forever; `show` / `prune` distinguish "exited" from "pid reused".
 - **v0.14 (candidates, not committed)**
   - optional: other framework integrations when they expose a public callback API
 
@@ -443,7 +444,7 @@ Currently **227 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - TensorBoard auto-capture reads only files whose mtime is >= the run's start time (no grace window), so a file written before `labsnap run` started is ignored by design; files deeper than 3 levels under `tb_dirs`, beyond 20 files, or larger than 256 MB are skipped and listed in `tb.skipped`
 - `tb` is verified against real TensorBoard 2.22 writer output (all five scalar encodings incl. the TF2 tensor path — run `python scripts/verify_tb_real.py` yourself) plus 21 synthetic-bytes unit tests; W&B event files are still unsupported
 - Tested on Windows 11 + Git Bash only; Linux not exercised locally (CI runs the test suite on ubuntu)
-- A Ctrl+C leaves a `status=running` snapshot; since v0.12 the pid is recorded and `prune` / `doctor` / `ls` check whether that process is still alive (pid reuse by the OS can rarely misjudge a dead run as alive — the safe direction: such snapshots are skipped, not deleted)
+- A Ctrl+C leaves a `status=running` snapshot; since v0.12 the pid is recorded, and since v0.14 liveness checks also compare process creation time against `started_at` to detect pid reuse (Windows/Linux; macOS falls back to liveness-only)
 - `verify` rejects non-git snapshots or snapshots without a commit — that is genuinely untraceable, not a false alarm
 - If a recorded commit was rewritten away, `show` / `verify` warn but cannot repair the anchor
 - `rerun` compares metric values exactly by default (`--tol` to relax); no statistical test; it always creates a new snapshot, never overwrites the original
