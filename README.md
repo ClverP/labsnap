@@ -15,7 +15,7 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 Status: **v0.11.1**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
-> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 34 entries: what changed, why, and what was given up). Worth more than this README.
+> Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 36 entries: what changed, why, and what was given up). Worth more than this README.
 
 ![labsnap diff report](docs/screenshot-report.png)
 
