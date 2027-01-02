@@ -173,6 +173,44 @@ class TestLsShow(CliTestBase):
         self.assertIn("running ", r.stdout)
         self.assertIn("running*", r.stdout)
 
+    def test_ls_json_includes_pid_and_alive(self):
+        # v0.16：ls --json 行尾追加 pid / alive（alive 只对 running 快照有意义）
+        live = Snapshot(run=RunInfo(id="20260101-000000-aaaaaa", status="running",
+                                    command=["x"], pid=os.getpid(),
+                                    started_at=store.iso(store.utc_now())))
+        store.save_snapshot(self.work, ".labsnap", live)
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        dead = Snapshot(run=RunInfo(id="20260101-000000-bbbbbb", status="running",
+                                    command=["x"], pid=p.pid,
+                                    started_at=store.iso(store.utc_now())))
+        store.save_snapshot(self.work, ".labsnap", dead)
+        done = Snapshot(run=RunInfo(id="20260101-000000-cccccc", status="success",
+                                    command=["x"], pid=p.pid))
+        store.save_snapshot(self.work, ".labsnap", done)
+        r = self.cli("ls", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        payload = json.loads(r.stdout)
+        rows = {row[0]: row for row in payload["runs"]}
+        # setUp 已经跑过一次 run，所以只断言我们造的三条都在，不锁 total
+        self.assertGreaterEqual(payload["total"], 3)
+        self.assertIn("20260101-000000-aaaaaa", rows)
+        self.assertEqual(rows["20260101-000000-aaaaaa"][6], os.getpid())
+        self.assertIs(rows["20260101-000000-aaaaaa"][7], True)
+        self.assertIs(rows["20260101-000000-bbbbbb"][7], False)
+        self.assertIsNone(rows["20260101-000000-cccccc"][7])
+
+    def test_doctor_json_is_parseable(self):
+        # v0.16：doctor --json 供脚本/CI 消费。
+        # setUp 的目录里有快照但没 gitignore → doctor 按设计返回 1；JSON 仍然完整可解析。
+        r = self.cli("doctor", "--json")
+        self.assertIn(r.returncode, (0, 1))
+        payload = json.loads(r.stdout)
+        self.assertIn("has_failure", payload)
+        self.assertIn("warnings", payload)
+        self.assertTrue(payload["findings"])
+        self.assertTrue(all({"level", "name", "detail", "hint"} <= set(f) for f in payload["findings"]))
+
     def test_show_running_reports_pid_state(self):
         # v0.12.2：show 对 running 快照显示 pid 与存活状态
         live = Snapshot(run=RunInfo(id="20260101-000000-aaaaaa", status="running",

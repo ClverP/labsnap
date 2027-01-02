@@ -460,19 +460,25 @@ def cmd_ls(args: argparse.Namespace) -> int:
         return 0
 
     rows: list[list[str]] = []
+    extras: list[tuple[int | None, bool | None]] = []  # (pid, alive)，只进 JSON，不进表格
     for run_id in ids[: args.limit]:
         try:
             snap = store.load_snapshot(root, cfg.store_dir, run_id)
         except (store.SnapshotNotFound, json.JSONDecodeError, TypeError, ValueError):
             rows.append([run_id, "-", "-", "-", "broken", t("快照损坏", "corrupt snapshot")])
+            extras.append((None, None))
             continue
         status = snap.run.status
+        alive: bool | None = None
         if status == "running":
             # pid 还是"原来那个进程" → 真在跑；pid 死了/被复用/没记录 → 大概率残留（*）
             if snap.run.pid and store.recorded_process_alive(snap.run.pid, snap.run.started_at):
                 status = "running"
+                alive = True
             else:
                 status = "running*"  # * 表示可能已崩溃，进程没正常收尾
+                alive = False
+        extras.append((snap.run.pid, alive))
         rows.append(
             [
                 run_id,
@@ -485,7 +491,10 @@ def cmd_ls(args: argparse.Namespace) -> int:
         )
 
     if args.json:
-        print(json.dumps({"runs": rows, "total": len(ids)}, ensure_ascii=False, indent=2))
+        # 行尾追加 pid / alive：JSON 消费者按位置读前 6 列不受影响，
+        # alive 只对 running 快照有意义（其他为 null）
+        json_rows = [row + [extra[0], extra[1]] for row, extra in zip(rows, extras)]
+        print(json.dumps({"runs": json_rows, "total": len(ids)}, ensure_ascii=False, indent=2))
         return 0
 
     headers = ["ID", "STARTED", "DUR", "EXIT", "STATUS", "METRICS"]
@@ -937,14 +946,28 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     cfg = load_config(root)
 
     findings = run_checks(root, cfg)
+    failed = has_failure(findings)
+    warned = sum(1 for f in findings if f.level == "warn")
+
+    if args.json:
+        # 供脚本/CI 消费：has_failure 直接对应退出码（1），warnings 需要人工判断是否处理
+        print(json.dumps({
+            "root": str(root),
+            "has_failure": failed,
+            "warnings": warned,
+            "findings": [
+                {"level": f.level, "name": f.name, "detail": f.detail, "hint": f.hint}
+                for f in findings
+            ],
+        }, ensure_ascii=False, indent=2))
+        return 1 if failed else 0
+
     print(f"[labsnap] doctor  ({root})\n")
     for finding in findings:
         print(f"  [{finding.level}]  {finding.name}  {finding.detail}")
         if finding.hint and finding.level != "ok":
             print(f"           → {finding.hint}")
 
-    failed = has_failure(findings)
-    warned = sum(1 for f in findings if f.level == "warn")
     print()
     if failed:
         print(t("结论：有 fail 项，先修掉再用 —— 尤其注意泄漏类问题。",
@@ -1014,6 +1037,9 @@ def build_parser() -> argparse.ArgumentParser:
         description=t("只读检查，不改任何文件。有 fail 项返回码为 1。",
                       "Read-only checks; never modifies files. Exit code 1 if any check fails."),
     )
+    p_doctor.add_argument("--json", action="store_true",
+                          help=t("机器可读输出（含 findings / has_failure / warnings）",
+                                 "machine-readable JSON output (findings / has_failure / warnings)"))
     p_doctor.set_defaults(handler=cmd_doctor)
 
     p_verify = sub.add_parser(

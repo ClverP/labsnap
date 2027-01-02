@@ -13,7 +13,7 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.15.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.16.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
 > Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 41 entries: what changed, why, and what was given up). Worth more than this README.
 
@@ -412,7 +412,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **240 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **242 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
 
 ## Roadmap
 
@@ -436,6 +436,7 @@ Currently **240 tests, all green** locally and on CI (ubuntu + windows × py3.11
 - **v0.13 (done)** `show` reports the pid and whether it is still alive for running snapshots; documented the honest LeRobot path (no callback API in v0.7.x — use `write_metrics()` from your loop) with a verified CPU example (`examples/lerobot_minimal.py`)
 - **v0.14 (done)** pid-recycle false-alive fixed: liveness checks now compare the process creation time against the snapshot's `started_at` (Windows `GetProcessTimes`, Linux `/proc`, macOS falls back to liveness-only), so a recycled pid no longer keeps an orphaned snapshot un-prunable forever; `show` / `prune` distinguish "exited" from "pid reused".
 - **v0.15 (done)** corrupt snapshots fail loudly and readably: unknown fields stay tolerated (forward compat unchanged), but structurally broken known fields (e.g. `metrics.data` as a list, or `run` as a string) now raise one clear error listing every problem instead of an AttributeError deep in `show`/`diff` — or worse, a silently-emptied `run` masquerading as a running orphan.
+- **v0.16 (done)** machine-readable outputs extended: `ls --json` rows append `pid` and `alive` (only meaningful for running snapshots, `null` otherwise), and `doctor --json` emits `{findings, has_failure, warnings}` for scripts/CI (exit code unchanged).
 - **v0.14 (candidates, not committed)**
   - optional: other framework integrations when they expose a public callback API
 
