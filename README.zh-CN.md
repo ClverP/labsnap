@@ -13,7 +13,7 @@
 
 > 面向**只有一张显卡**的人：不想为记实验去起 mlflow 服务端、注册 wandb 账号、依赖联网。
 
-状态：**v0.16.0**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
+状态：**v0.16.1**。已实现 `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`。
 
 > 开发过程中踩到的坑、做过的取舍与代价，全部记在 **[docs/design-notes.md](docs/design-notes.md)** —— 41 条，包含"我改了什么、为什么、失去了什么"。比 README 更值得看。
 
@@ -369,7 +369,7 @@ ruff check src tests
 mypy
 ```
 
-当前：**242 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.13，另有 ruff + mypy 的 lint 任务）。
+当前：**242 个测试，全绿**（本地 + CI：ubuntu/windows × py3.11–3.14，另有 ruff + mypy 的 lint 任务）。
 
 ## 路线图
 

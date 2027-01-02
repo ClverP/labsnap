@@ -13,7 +13,7 @@ No server, no runtime dependencies, snapshots are plain JSON — they can live n
 
 > Built for people with **a single GPU**: no mlflow server to run, no wandb account to sign up for, no network required.
 
-Status: **v0.16.0**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
+Status: **v0.16.1**. Implemented: `init` / `run` / `ls` / `show` / `diff` / `report` / `doctor` / `export` / `verify` / `rerun` / `prune` / `agg` / `tb`.
 
 > Every pitfall, trade-off and its cost is recorded in **[docs/design-notes.md](docs/design-notes.md)** (Chinese, 41 entries: what changed, why, and what was given up). Worth more than this README.
 
@@ -412,7 +412,7 @@ ruff check src tests
 mypy
 ```
 
-Currently **242 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.13, plus a ruff + mypy lint job).
+Currently **242 tests, all green** locally and on CI (ubuntu + windows × py3.11–3.14, plus a ruff + mypy lint job).
 
 ## Roadmap
 
